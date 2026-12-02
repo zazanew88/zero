@@ -66,9 +66,14 @@ Didukung oleh arsitektur AI multi-agen dengan **Automatic Failover Router**:
 - **Automatic Fallback:** Ketika kuota Google Gemini habis atau terjadi rate limiting (`429 Too Many Requests`), server otomatis mengalihkan request ke router FreeLLMAPI lokal tanpa interupsi atau error ke pengguna.
 - **Model Mapping Cerdas:**
   - `ZERO Chat`: `gemini-4-hydrogen` -> `meta-llama/llama-3.3-70b-instruct`
-  - `Hermes Agent`: `gemini-4-neon` -> `nousresearch/hermes-3-llama-3.1-405b`
+  - `Hermes Agent`: `gemini-4-hydrogen` -> `nousresearch/hermes-3-llama-3.1-405b`
   - `DeepAI Code`: `gemini-4-hydrogen` -> `qwen/qwen-2.5-coder-32b-instruct`
 - **Provider Attribution Badge:** Setiap respon asisten menampilkan badge sumber perutean (`via Google Gemini` atau `via FreeLLMAPI`).
+
+### 5. 🧠 Auto-Orchestrator, Job Handler & Komunikasi Suara Dua Arah
+- **Auto-Set Model Agent & Task Splitting:** Mengklasifikasikan intent prompt secara otomatis (`coding`, `reasoning`, `system_ops`, `creative`, `general`), memecah perintah majemuk multi-langkah, dan menetapkan agen (`ZERO Core`, `Hermes Agent`, `DeepAI Code`) beserta **Top Model** terbaik.
+- **Live Job Handler:** Melacak setiap eksekusi (`JOB-*`) lengkap dengan status, pembagian subtugas, model yang dipakai, dan latensi di tab Permissions & AI Router.
+- **Two-Way Voice (STT + TTS):** Mendengarkan perintah suara (*Speech Recognition* `id-ID`) untuk kontrol gerak avatar maupun tanya-jawab AI, lalu menjawab balik menggunakan suara (*Text-to-Speech*) yang tersinkronisasi dengan animasi `speaking` avatar.
 
 ---
 

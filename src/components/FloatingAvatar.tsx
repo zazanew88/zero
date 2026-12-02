@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
-import { MessageSquare, Smile, Cpu, CheckCircle2, Moon, Volume2, Sparkles, RefreshCw, X } from 'lucide-react';
+import { MessageSquare, Cpu, CheckCircle2, Volume2, VolumeX, Mic, MicOff, Sparkles, X } from 'lucide-react';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 
 export type ZeroActionState = 
@@ -21,6 +21,12 @@ interface FloatingAvatarProps {
   isListening: boolean;
   isThinking: boolean;
   isSpeaking: boolean;
+  speechOverride?: string | null;
+  avatarCommand?: { type: 'fly_left' | 'fly_right' | 'fly_random' | 'sleep' | 'wake'; seq: number } | null;
+  voiceReplyEnabled?: boolean;
+  onToggleVoice?: () => void;
+  onStopSpeaking?: () => void;
+  onToggleVoiceReply?: () => void;
   onOpenChat: () => void;
   onAvatarInteract: (dialogue: string) => void;
   onToggleOverlayOnly?: (overlayOnly: boolean) => void;
@@ -136,6 +142,12 @@ export const FloatingAvatar: React.FC<FloatingAvatarProps> = ({
   isListening, 
   isThinking,
   isSpeaking,
+  speechOverride,
+  avatarCommand,
+  voiceReplyEnabled = true,
+  onToggleVoice,
+  onStopSpeaking,
+  onToggleVoiceReply,
   onOpenChat,
   onAvatarInteract,
   onToggleOverlayOnly,
@@ -239,26 +251,53 @@ export const FloatingAvatar: React.FC<FloatingAvatarProps> = ({
 
   // React to Prop State changes (listening, thinking, speaking, doneprocessing)
   useEffect(() => {
+    const prevThinking = wasThinkingRef.current;
+    wasThinkingRef.current = isThinking;
+
     if (isListening) {
       switchStateWithCrossfade('listening');
       setSpeechBubble("Mendengarkan instruksi suara Anda...");
     } else if (isThinking) {
       switchStateWithCrossfade('processing');
-      setSpeechBubble("ZERO sedang memproses data...");
+      setSpeechBubble("ZERO sedang mengklasifikasi & memproses tugas...");
     } else if (isSpeaking) {
       switchStateWithCrossfade('speaking');
-      setSpeechBubble("Menjawab pertanyaan Anda...");
-    } else if (wasThinkingRef.current && !isThinking) {
+      setSpeechBubble(speechOverride || "Berbicara dengan suara...");
+    } else if (prevThinking && !isThinking) {
       // Transition from thinking to doneprocessing for 1.8 seconds
       switchStateWithCrossfade('doneprocessing');
-      setSpeechBubble("Tugas selesai dieksekusi!");
+      setSpeechBubble(speechOverride || "Tugas selesai dieksekusi!");
       const doneTimer = setTimeout(() => {
         switchStateWithCrossfade('waiting');
       }, 1800);
       return () => clearTimeout(doneTimer);
     }
-    wasThinkingRef.current = isThinking;
-  }, [isListening, isThinking, isSpeaking, switchStateWithCrossfade]);
+  }, [isListening, isThinking, isSpeaking, speechOverride, switchStateWithCrossfade]);
+
+  // Execute Spatial Voice Commands from User Speech
+  useEffect(() => {
+    if (!avatarCommand) return;
+    const margin = 100;
+    if (avatarCommand.type === 'fly_left') {
+      setTargetPos(prev => ({ x: margin, y: prev.y }));
+      setSpeechBubble("Meluncur ke sisi kiri layar!");
+    } else if (avatarCommand.type === 'fly_right') {
+      setTargetPos(prev => ({ x: Math.max(margin, window.innerWidth - 260), y: prev.y }));
+      setSpeechBubble("Meluncur ke sisi kanan layar!");
+    } else if (avatarCommand.type === 'fly_random') {
+      setTargetPos({
+        x: margin + Math.random() * (window.innerWidth - margin * 2),
+        y: margin + Math.random() * (window.innerHeight - margin * 2)
+      });
+      setSpeechBubble("Terbang ke koordinat baru!");
+    } else if (avatarCommand.type === 'sleep') {
+      switchStateWithCrossfade('sleep');
+      setSpeechBubble("Zzz... ZERO masuk mode tidur.");
+    } else if (avatarCommand.type === 'wake') {
+      switchStateWithCrossfade('greeting');
+      setSpeechBubble("ZERO bangun dan siap menerima perintah!");
+    }
+  }, [avatarCommand, switchStateWithCrossfade]);
 
   // Idle Sleep Timer (45s of user inactivity)
   useEffect(() => {
@@ -478,6 +517,15 @@ export const FloatingAvatar: React.FC<FloatingAvatarProps> = ({
           <div className="absolute inset-0 rounded-full border-2 border-cyan-400 animate-ping opacity-75 pointer-events-none"></div>
         )}
 
+        {(actionState === 'speaking' || isSpeaking) && (
+          <>
+            <div className="absolute inset-0 rounded-full border-2 border-emerald-400/70 animate-ping pointer-events-none" style={{ animationDuration: '1.2s' }}></div>
+            <div className="absolute -bottom-6 flex items-center gap-1 bg-slate-900/90 border border-emerald-400/50 px-2.5 py-0.5 rounded-full text-[10px] font-mono text-emerald-300 shadow-lg pointer-events-none">
+              <Volume2 className="w-3 h-3 animate-pulse" /> SPEAKING
+            </div>
+          </>
+        )}
+
         {actionState === 'processing' && (
           <div className="absolute inset-1 rounded-full border border-purple-500/50 animate-spin pointer-events-none" style={{ animationDuration: '4s' }}></div>
         )}
@@ -544,6 +592,48 @@ export const FloatingAvatar: React.FC<FloatingAvatarProps> = ({
             >
               <MessageSquare className="w-3.5 h-3.5 text-cyan-400" /> Buka Command Center
             </button>
+
+            {onToggleVoice && (
+              <button 
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onToggleVoice();
+                  setShowMenu(false);
+                }}
+                className={`flex items-center gap-2 px-2.5 py-1.5 text-xs rounded-xl transition-colors text-left ${
+                  isListening ? 'bg-red-500/20 text-red-300' : 'text-emerald-300 hover:bg-slate-800'
+                }`}
+              >
+                {isListening ? <MicOff className="w-3.5 h-3.5 text-red-400" /> : <Mic className="w-3.5 h-3.5 text-emerald-400" />}
+                {isListening ? 'Stop Mendengarkan' : 'Bicara dengan ZERO (Mic)'}
+              </button>
+            )}
+
+            {isSpeaking && onStopSpeaking && (
+              <button 
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onStopSpeaking();
+                  setShowMenu(false);
+                }}
+                className="flex items-center gap-2 px-2.5 py-1.5 text-xs text-amber-300 hover:bg-slate-800 rounded-xl transition-colors text-left"
+              >
+                <VolumeX className="w-3.5 h-3.5 text-amber-400" /> Hentikan Suara ZERO
+              </button>
+            )}
+
+            {onToggleVoiceReply && (
+              <button 
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onToggleVoiceReply();
+                }}
+                className="flex items-center gap-2 px-2.5 py-1.5 text-xs text-slate-300 hover:bg-slate-800 rounded-xl transition-colors text-left"
+              >
+                {voiceReplyEnabled ? <Volume2 className="w-3.5 h-3.5 text-cyan-400" /> : <VolumeX className="w-3.5 h-3.5 text-slate-500" />}
+                Balasan Suara: {voiceReplyEnabled ? 'AKTIF' : 'BISU'}
+              </button>
+            )}
 
             {onToggleOverlayOnly && (
               <button 

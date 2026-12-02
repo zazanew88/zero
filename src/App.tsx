@@ -6,11 +6,31 @@ import {
 } from 'lucide-react';
 import { FloatingAvatar } from './components/FloatingAvatar';
 
+interface JobInfo {
+  id: string;
+  prompt: string;
+  primaryCategory: string;
+  assignedAgent: string;
+  selectedModel: string;
+  provider: string;
+  status: string;
+  durationMs?: number;
+  subtasks?: Array<{
+    id: string;
+    category: string;
+    agent: string;
+    model: string;
+    status: string;
+    provider?: string;
+  }>;
+}
+
 interface ChatMessage {
   role: 'user' | 'assistant';
   text: string;
   time: string;
   provider?: string;
+  job?: JobInfo;
 }
 
 export default function App() {
@@ -19,11 +39,15 @@ export default function App() {
   
   // AI Chat & Voice State (Jarvis / ZERO)
   const [messages, setMessages] = useState<ChatMessage[]>([
-    { role: 'assistant', text: 'ZERO online. All laptop subsystems, local workspace files, audio controls, and FreeLLMAPI failover router are fully operational.', time: 'Just now', provider: 'Google Gemini / FreeLLMAPI Router' }
+    { role: 'assistant', text: 'ZERO online. Mode otomatis aktif: auto-set agen, klasifikasi top model, job handler, dan komunikasi suara dua arah siap digunakan.', time: 'Just now', provider: 'Auto-Orchestrator (Gemini / FreeLLMAPI)' }
   ]);
   const [inputMessage, setInputMessage] = useState('');
   const [isListening, setIsListening] = useState(false);
   const [isThinking, setIsThinking] = useState(false);
+  const [isSpeaking, setIsSpeaking] = useState(false);
+  const [voiceReplyEnabled, setVoiceReplyEnabled] = useState(true);
+  const [speechOverride, setSpeechOverride] = useState<string | null>(null);
+  const [avatarCommand, setAvatarCommand] = useState<{ type: 'fly_left' | 'fly_right' | 'fly_random' | 'sleep' | 'wake'; seq: number } | null>(null);
   const chatEndRef = useRef<HTMLDivElement>(null);
 
   // Hermes Agent State
@@ -45,15 +69,19 @@ export default function App() {
   // FreeLLMAPI & AI Provider Router State
   const [providerConfig, setProviderConfig] = useState<{
     mode: 'auto' | 'gemini' | 'freellmapi';
+    autoRouting: boolean;
     freellmApiUrl: string;
     freellmApiKey: string;
     defaultModel: string;
   }>({
     mode: 'auto',
+    autoRouting: true,
     freellmApiUrl: 'http://localhost:8000/v1',
     freellmApiKey: 'sk-freellmapi',
     defaultModel: 'meta-llama/llama-3.3-70b-instruct'
   });
+  const [topModelCatalog, setTopModelCatalog] = useState<Record<string, { gemini: string; freellmapi: string; agent: string; label: string; rankReason: string }>>({});
+  const [jobs, setJobs] = useState<JobInfo[]>([]);
   const [providerStatus, setProviderStatus] = useState<any>(null);
   const [testingProviders, setTestingProviders] = useState(false);
   const [savingProvider, setSavingProvider] = useState(false);
@@ -89,6 +117,7 @@ export default function App() {
     fetchFiles();
     fetchSystemState();
     fetchProviderConfig();
+    fetchJobs();
   }, []);
 
   useEffect(() => {
@@ -199,8 +228,22 @@ export default function App() {
       if (data.config) {
         setProviderConfig(data.config);
       }
+      if (data.topModelCatalog) {
+        setTopModelCatalog(data.topModelCatalog);
+      }
     } catch (err) {
       console.error('Failed to fetch AI provider config:', err);
+    }
+  };
+
+  const fetchJobs = async () => {
+    try {
+      const res = await fetch('/api/ai/jobs');
+      const data = await res.json();
+      if (data.jobs) setJobs(data.jobs);
+      if (data.topModelCatalog) setTopModelCatalog(data.topModelCatalog);
+    } catch (err) {
+      console.error('Failed to fetch jobs:', err);
     }
   };
 
@@ -234,9 +277,99 @@ export default function App() {
     }
   };
 
-  const handleSendMessage = async (textToSend?: string) => {
+  // Text-to-Speech (Two-Way Voice Reply Engine)
+  const stopSpeaking = () => {
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      window.speechSynthesis.cancel();
+    }
+    setIsSpeaking(false);
+  };
+
+  const speakText = (rawText: string) => {
+    if (!voiceReplyEnabled || systemState.muted) return;
+    if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
+
+    // Clean markdown, code blocks, and symbols so TTS sounds natural
+    const cleaned = rawText
+      .replace(/```[\s\S]*?```/g, ' Silakan lihat blok kode di layar. ')
+      .replace(/[#*_`>~]/g, ' ')
+      .replace(/https?:\/\/\S+/g, '')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 480);
+
+    if (!cleaned) return;
+
+    window.speechSynthesis.cancel();
+    const utterance = new SpeechSynthesisUtterance(cleaned);
+    const voices = window.speechSynthesis.getVoices();
+    const idVoice = voices.find(v => v.lang.toLowerCase().startsWith('id'));
+    if (idVoice) {
+      utterance.voice = idVoice;
+      utterance.lang = idVoice.lang;
+    } else {
+      utterance.lang = 'id-ID';
+    }
+    utterance.volume = Math.max(0.1, Math.min(1, systemState.volume / 100));
+    utterance.rate = 1.04;
+    utterance.pitch = 1.05;
+
+    setSpeechOverride(cleaned.slice(0, 120) + (cleaned.length > 120 ? '...' : ''));
+    utterance.onstart = () => setIsSpeaking(true);
+    utterance.onend = () => setIsSpeaking(false);
+    utterance.onerror = () => setIsSpeaking(false);
+
+    window.speechSynthesis.speak(utterance);
+  };
+
+  const handleSendMessage = async (textToSend?: string, shouldSpeak = false) => {
     const text = textToSend || inputMessage;
     if (!text.trim()) return;
+
+    // Check direct spatial/avatar voice commands first
+    const lower = text.toLowerCase();
+    if (/(terbang ke kiri|geser ke kiri|ke kiri)/.test(lower)) {
+      setAvatarCommand({ type: 'fly_left', seq: Date.now() });
+      speakText('Baik, ZERO meluncur ke sisi kiri layar.');
+      if (!textToSend) setInputMessage('');
+      return;
+    }
+    if (/(terbang ke kanan|geser ke kanan|ke kanan)/.test(lower)) {
+      setAvatarCommand({ type: 'fly_right', seq: Date.now() });
+      speakText('Siap, ZERO bergerak ke sisi kanan layar.');
+      if (!textToSend) setInputMessage('');
+      return;
+    }
+    if (/(terbang acak|terbang bebas|keliling)/.test(lower)) {
+      setAvatarCommand({ type: 'fly_random', seq: Date.now() });
+      speakText('Meluncur menjelajahi layar desktop Anda!');
+      if (!textToSend) setInputMessage('');
+      return;
+    }
+    if (/(mode tidur|tidurlah|zero tidur)/.test(lower)) {
+      setAvatarCommand({ type: 'sleep', seq: Date.now() });
+      speakText('Baik, ZERO masuk mode tidur standby.');
+      if (!textToSend) setInputMessage('');
+      return;
+    }
+    if (/(bangun|wake up|zero bangun)/.test(lower)) {
+      setAvatarCommand({ type: 'wake', seq: Date.now() });
+      speakText('ZERO aktif kembali dan siap membantu!');
+      if (!textToSend) setInputMessage('');
+      return;
+    }
+    if (/(mode overlay|sembunyikan dashboard)/.test(lower)) {
+      setIsOverlayOnly(true);
+      speakText('Mengaktifkan mode overlay transparan.');
+      if (!textToSend) setInputMessage('');
+      return;
+    }
+    if (/(buka workspace|tampilkan dashboard)/.test(lower)) {
+      setIsOverlayOnly(false);
+      speakText('Menampilkan workspace dashboard ZERO.');
+      if (!textToSend) setInputMessage('');
+      return;
+    }
 
     const userMsg = { role: 'user' as const, text, time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) };
     setMessages(prev => [...prev, userMsg]);
@@ -247,18 +380,26 @@ export default function App() {
       const res = await fetch('/api/gemini/chat', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ message: text })
+        body: JSON.stringify({ message: text, autoRoute: providerConfig.autoRouting })
       });
       const data = await res.json();
+      const replyText = data.text || data.error || 'Operation completed.';
       const aiMsg: ChatMessage = { 
         role: 'assistant', 
-        text: data.text || data.error || 'Operation completed.', 
+        text: replyText, 
         time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-        provider: data.provider
+        provider: data.provider,
+        job: data.job
       };
       setMessages(prev => [...prev, aiMsg]);
+      fetchJobs();
+      if (shouldSpeak || voiceReplyEnabled) {
+        speakText(replyText);
+      }
     } catch (err) {
-      setMessages(prev => [...prev, { role: 'assistant', text: 'Error connecting to ZERO core.', time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }), provider: 'Local Fallback' }]);
+      const errMsg = 'Error connecting to ZERO core.';
+      setMessages(prev => [...prev, { role: 'assistant', text: errMsg, time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }), provider: 'Local Fallback' }]);
+      if (shouldSpeak) speakText(errMsg);
     } finally {
       setIsThinking(false);
     }
@@ -284,9 +425,11 @@ export default function App() {
         role: 'assistant', 
         text: data.text || data.error || 'Hermes execution completed.', 
         time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-        provider: data.provider
+        provider: data.provider,
+        job: data.job
       };
       setHermesMessages(prev => [...prev, aiMsg]);
+      fetchJobs();
     } catch (err) {
       setHermesMessages(prev => [...prev, { role: 'assistant', text: 'Error communicating with Hermes Agent.', time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }), provider: 'Local Fallback' }]);
     } finally {
@@ -314,9 +457,11 @@ export default function App() {
         role: 'assistant', 
         text: data.text || data.error || 'DeepAI Code completed.', 
         time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-        provider: data.provider
+        provider: data.provider,
+        job: data.job
       };
       setDeepaiMessages(prev => [...prev, aiMsg]);
+      fetchJobs();
     } catch (err) {
       setDeepaiMessages(prev => [...prev, { role: 'assistant', text: 'Error communicating with DeepAI Code.', time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }), provider: 'Local Fallback' }]);
     } finally {
@@ -351,6 +496,8 @@ export default function App() {
       return;
     }
 
+    stopSpeaking();
+
     const SpeechRecognition = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
     if (!SpeechRecognition) {
       alert('Speech Recognition is not supported in this browser. Please use Chrome or Edge.');
@@ -366,7 +513,7 @@ export default function App() {
     recognition.onresult = (event: any) => {
       const transcript = event.results[0][0].transcript;
       setIsListening(false);
-      handleSendMessage(transcript);
+      handleSendMessage(transcript, true);
     };
     recognition.onerror = () => setIsListening(false);
     recognition.onend = () => setIsListening(false);
@@ -449,6 +596,21 @@ export default function App() {
 
           {/* Zone 3: Primary Action */}
           <div className="flex items-center gap-2 shrink-0">
+            <button
+              onClick={() => {
+                if (isSpeaking) stopSpeaking();
+                setVoiceReplyEnabled(prev => !prev);
+              }}
+              className={`px-3 py-2 text-xs font-medium rounded-xl border transition-colors flex items-center gap-1.5 whitespace-nowrap ${
+                voiceReplyEnabled
+                  ? 'border-emerald-500/40 text-emerald-300 bg-emerald-500/10'
+                  : 'border-slate-700 text-slate-400 bg-slate-900'
+              }`}
+              title="Aktif/nonaktifkan jawaban suara TTS ZERO"
+            >
+              {voiceReplyEnabled ? <Volume2 className="w-3.5 h-3.5" /> : <VolumeX className="w-3.5 h-3.5" />}
+              <span>{isSpeaking ? 'Speaking...' : voiceReplyEnabled ? 'Voice On' : 'Muted'}</span>
+            </button>
             <button 
               onClick={() => setIsOverlayOnly(true)}
               className="px-3 py-2 text-xs font-medium rounded-xl border border-cyan-500/40 text-cyan-300 hover:bg-cyan-500/10 transition-colors flex items-center gap-1.5 whitespace-nowrap"
@@ -507,16 +669,31 @@ export default function App() {
             </div>
 
             <div className="flex-1 rounded-2xl bg-slate-900/60 border border-slate-800 flex flex-col overflow-hidden min-h-[400px]">
-              <div className="px-5 py-3.5 border-b border-slate-800 bg-slate-900/90 flex items-center justify-between">
-                <span className="text-xs font-mono text-cyan-400">JARVIS_CONVERSATION_STREAM</span>
-                <span className="text-xs text-slate-500 font-mono">GEMINI_4_HYDROGEN</span>
+              <div className="px-5 py-3.5 border-b border-slate-800 bg-slate-900/90 flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-3">
+                  <span className="text-xs font-mono text-cyan-400">ZERO_AUTO_ORCHESTRATOR_STREAM</span>
+                  <button
+                    onClick={() => saveProviderConfig({ autoRouting: !providerConfig.autoRouting })}
+                    className={`px-2.5 py-0.5 rounded-lg text-[10px] font-mono border transition-colors ${
+                      providerConfig.autoRouting
+                        ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+                        : 'bg-slate-800 border-slate-700 text-slate-400'
+                    }`}
+                  >
+                    AUTO ROUTING: {providerConfig.autoRouting ? 'ON' : 'OFF'}
+                  </button>
+                </div>
+                <div className="flex items-center gap-3 text-[11px] font-mono text-slate-400">
+                  <span>JOBS PROCESSED: <strong className="text-cyan-400">{jobs.length}</strong></span>
+                  <span>VOICE: <strong className={voiceReplyEnabled ? 'text-emerald-400' : 'text-slate-500'}>{voiceReplyEnabled ? 'TWO-WAY' : 'TEXT ONLY'}</strong></span>
+                </div>
               </div>
 
               <div className="flex-1 overflow-y-auto p-5 space-y-4">
                 {messages.map((msg, index) => (
                   <div key={index} className={`flex flex-col ${msg.role === 'user' ? 'items-end' : 'items-start'}`}>
                     <div className="flex items-center gap-2 mb-1">
-                      <span className="text-[11px] font-mono text-slate-400">{msg.role === 'user' ? 'USER' : 'JARVIS AI'}</span>
+                      <span className="text-[11px] font-mono text-slate-400">{msg.role === 'user' ? 'USER' : (msg.job?.assignedAgent || 'ZERO AI')}</span>
                       <span className="text-[10px] text-slate-600">{msg.time}</span>
                     </div>
                     <div className={`p-4 rounded-2xl max-w-2xl text-sm leading-relaxed ${
@@ -525,10 +702,26 @@ export default function App() {
                         : 'bg-slate-800/90 border border-slate-700/60 text-slate-100 rounded-tl-none font-mono whitespace-pre-wrap'
                     }`}>
                       {msg.text}
-                      {msg.provider && msg.role === 'assistant' && (
-                        <div className="mt-2 pt-2 border-t border-slate-700/50 flex items-center gap-1.5 text-[10px] text-cyan-400 font-mono">
-                          <Sparkles className="w-3 h-3 text-cyan-400" />
-                          <span>Routing via {msg.provider}</span>
+                      {msg.role === 'assistant' && (msg.provider || msg.job) && (
+                        <div className="mt-2.5 pt-2 border-t border-slate-700/50 flex flex-wrap items-center gap-x-3 gap-y-1 text-[10px] text-cyan-400 font-mono">
+                          {msg.provider && (
+                            <span className="flex items-center gap-1">
+                              <Sparkles className="w-3 h-3 text-cyan-400" /> {msg.provider}
+                            </span>
+                          )}
+                          {msg.job && (
+                            <>
+                              <span className="text-purple-300">Agent: {msg.job.assignedAgent}</span>
+                              <span className="text-emerald-300">Task: {msg.job.primaryCategory}</span>
+                              <span className="text-amber-300">Top Model: {msg.job.selectedModel}</span>
+                              {msg.job.subtasks && msg.job.subtasks.length > 1 && (
+                                <span className="text-cyan-300">Split: {msg.job.subtasks.length} steps</span>
+                              )}
+                              {msg.job.durationMs !== undefined && (
+                                <span className="text-slate-400">{msg.job.durationMs}ms</span>
+                              )}
+                            </>
+                          )}
                         </div>
                       )}
                     </div>
@@ -1076,6 +1269,53 @@ export default function App() {
                 </div>
               </div>
 
+              {/* Auto-Agent & Task-Splitting Orchestrator Switch */}
+              <div className="p-4 rounded-xl bg-slate-950/80 border border-slate-800 flex flex-col md:flex-row md:items-center justify-between gap-4">
+                <div className="space-y-1">
+                  <div className="flex items-center gap-2">
+                    <span className="text-sm font-bold text-white">Auto-Set Agent, Task Splitting & Top Model Routing</span>
+                    <span className={`text-[10px] font-mono px-2 py-0.5 rounded ${providerConfig.autoRouting ? 'bg-emerald-500/20 text-emerald-300' : 'bg-slate-800 text-slate-400'}`}>
+                      {providerConfig.autoRouting ? 'ACTIVE' : 'MANUAL'}
+                    </span>
+                  </div>
+                  <p className="text-xs text-slate-400">
+                    Otomatis mengklasifikasikan prompt (coding, reasoning, system_ops, creative), memecah instruksi multi-langkah, dan memilih agen + top model terbaik.
+                  </p>
+                </div>
+                <button
+                  onClick={() => saveProviderConfig({ autoRouting: !providerConfig.autoRouting })}
+                  className={`px-4 py-2 rounded-xl text-xs font-mono font-semibold transition-colors shrink-0 ${
+                    providerConfig.autoRouting
+                      ? 'bg-emerald-500 text-slate-950 hover:bg-emerald-400'
+                      : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
+                  }`}
+                >
+                  {providerConfig.autoRouting ? 'AUTO MODE: ON' : 'AUTO MODE: OFF'}
+                </button>
+              </div>
+
+              {/* Top Model Classification Matrix */}
+              {Object.keys(topModelCatalog).length > 0 && (
+                <div className="space-y-2.5">
+                  <label className="block text-xs font-mono text-slate-300">Top Model Classification Matrix (Per Task Domain)</label>
+                  <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+                    {Object.entries(topModelCatalog).map(([category, spec]) => (
+                      <div key={category} className="p-3.5 rounded-xl bg-slate-950/70 border border-slate-800 space-y-1.5">
+                        <div className="flex items-center justify-between">
+                          <span className="text-[11px] font-mono uppercase font-bold text-cyan-400">{category}</span>
+                          <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-purple-500/15 text-purple-300 border border-purple-500/30">
+                            {spec.agent}
+                          </span>
+                        </div>
+                        <div className="text-xs font-semibold text-white">{spec.label}</div>
+                        <div className="text-[10px] font-mono text-slate-400 truncate">Gemini: {spec.gemini}</div>
+                        <div className="text-[10px] font-mono text-emerald-400/90 truncate">FreeLLM: {spec.freellmapi}</div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
               {/* FreeLLMAPI Base URL & Default Model */}
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-2">
                 <div>
@@ -1108,6 +1348,48 @@ export default function App() {
                   <p className="text-[10px] text-slate-500 mt-1">Contoh: nousresearch/hermes-3-llama-3.1-405b, qwen/qwen-2.5-coder-32b-instruct</p>
                 </div>
               </div>
+
+              {/* Job Handler Execution History */}
+              <div className="space-y-2.5 pt-2 border-t border-slate-800/80">
+                <div className="flex items-center justify-between">
+                  <label className="text-xs font-mono text-slate-300">Live Job Handler & Routing Trace</label>
+                  <button onClick={fetchJobs} className="text-[11px] font-mono text-cyan-400 hover:underline flex items-center gap-1">
+                    <RefreshCw className="w-3 h-3" /> Refresh Jobs
+                  </button>
+                </div>
+                {jobs.length === 0 ? (
+                  <p className="text-xs text-slate-500 font-mono p-3 rounded-xl bg-slate-950/50 border border-slate-800/60">
+                    Belum ada job tereksekusi di sesi ini. Kirim perintah melalui Command Center, Voice, atau Agent tab.
+                  </p>
+                ) : (
+                  <div className="space-y-2 max-h-60 overflow-y-auto pr-1">
+                    {jobs.slice(0, 10).map((job) => (
+                      <div key={job.id} className="p-3 rounded-xl bg-slate-950/80 border border-slate-800 flex flex-col gap-1 text-xs font-mono">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="text-cyan-400 font-bold">{job.id} • {job.assignedAgent}</span>
+                          <div className="flex items-center gap-2">
+                            <span className="text-emerald-300">{job.primaryCategory}</span>
+                            <span className={`px-2 py-0.5 rounded text-[10px] ${
+                              job.status === 'completed' ? 'bg-emerald-500/20 text-emerald-300' :
+                              job.status === 'failed' ? 'bg-rose-500/20 text-rose-300' :
+                              'bg-amber-500/20 text-amber-300'
+                            }`}>{job.status.toUpperCase()}</span>
+                            {job.durationMs !== undefined && <span className="text-slate-500">{job.durationMs}ms</span>}
+                          </div>
+                        </div>
+                        <div className="text-slate-300 truncate">{job.prompt}</div>
+                        <div className="text-[10px] text-slate-500 flex flex-wrap gap-3">
+                          <span>Model: {job.selectedModel}</span>
+                          <span>Provider: {job.provider}</span>
+                          {job.subtasks && job.subtasks.length > 1 && (
+                            <span className="text-purple-300">Subtasks: {job.subtasks.length} routed steps</span>
+                          )}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
             </div>
           </div>
         )}
@@ -1119,13 +1401,22 @@ export default function App() {
       <FloatingAvatar 
         currentAssistant={activeTab === 'hermes' ? 'hermes' : activeTab === 'deepai' ? 'deepai' : 'zero'}
         isListening={isListening}
-        isThinking={isThinking}
-        isSpeaking={isThinking}
+        isThinking={isThinking || hermesThinking || deepaiThinking}
+        isSpeaking={isSpeaking}
+        speechOverride={speechOverride}
+        avatarCommand={avatarCommand}
+        voiceReplyEnabled={voiceReplyEnabled}
+        onToggleVoice={toggleListening}
+        onStopSpeaking={stopSpeaking}
+        onToggleVoiceReply={() => {
+          if (isSpeaking) stopSpeaking();
+          setVoiceReplyEnabled(prev => !prev);
+        }}
         onOpenChat={() => {
           setIsOverlayOnly(false);
           setActiveTab(activeTab === 'hermes' ? 'hermes' : activeTab === 'deepai' ? 'deepai' : 'command');
         }}
-        onAvatarInteract={() => {}}
+        onAvatarInteract={(dialogue) => speakText(dialogue)}
         onToggleOverlayOnly={setIsOverlayOnly}
         isOverlayOnly={isOverlayOnly}
       />

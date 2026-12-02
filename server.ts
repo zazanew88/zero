@@ -9,19 +9,126 @@ import { GoogleGenAI } from '@google/genai';
 const execAsync = promisify(exec);
 const __dirname = path.resolve();
 
+type TaskCategory = 'coding' | 'reasoning' | 'system_ops' | 'creative' | 'general';
+type AgentRole = 'ZERO Core' | 'Hermes Agent' | 'DeepAI Code';
+
 interface ProviderConfig {
   mode: 'auto' | 'gemini' | 'freellmapi';
+  autoRouting: boolean;
   freellmApiUrl: string;
   freellmApiKey: string;
   defaultModel: string;
+  topModels: Record<TaskCategory, { gemini: string; freellmapi: string; agent: AgentRole; label: string }>;
 }
+
+interface SubTaskResult {
+  id: string;
+  category: TaskCategory;
+  agent: AgentRole;
+  model: string;
+  prompt: string;
+  status: 'pending' | 'running' | 'completed' | 'failed';
+  provider?: string;
+}
+
+interface AiJob {
+  id: string;
+  prompt: string;
+  primaryCategory: TaskCategory;
+  assignedAgent: AgentRole;
+  selectedModel: string;
+  provider: string;
+  status: 'queued' | 'classifying' | 'routing' | 'executing' | 'completed' | 'failed';
+  subtasks: SubTaskResult[];
+  createdAt: string;
+  completedAt?: string;
+  durationMs?: number;
+  error?: string;
+}
+
+const TOP_MODEL_CATALOG: Record<TaskCategory, { gemini: string; freellmapi: string; agent: AgentRole; label: string; rankReason: string }> = {
+  coding: {
+    gemini: 'gemini-4-hydrogen',
+    freellmapi: 'qwen/qwen-2.5-coder-32b-instruct',
+    agent: 'DeepAI Code',
+    label: 'Code & Debugging Top Tier',
+    rankReason: 'Optimasi generasi kode, refactoring, dan debugging presisi tinggi'
+  },
+  reasoning: {
+    gemini: 'gemini-4-hydrogen',
+    freellmapi: 'nousresearch/hermes-3-llama-3.1-405b',
+    agent: 'Hermes Agent',
+    label: 'Deep Reasoning & Architecture',
+    rankReason: 'Penalaran multi-langkah, perencanaan arsitektur, dan analisis kompleks'
+  },
+  system_ops: {
+    gemini: 'gemini-4-hydrogen',
+    freellmapi: 'meta-llama/llama-3.3-70b-instruct',
+    agent: 'ZERO Core',
+    label: 'OS, Workspace & Terminal Ops',
+    rankReason: 'Respons cepat untuk kontrol laptop, skrip terminal, dan manajemen file'
+  },
+  creative: {
+    gemini: 'gemini-4-hydrogen',
+    freellmapi: 'mistralai/mistral-large-latest',
+    agent: 'ZERO Core',
+    label: 'Voice Dialogue & Creative',
+    rankReason: 'Komunikasi natural dua arah dan penyusunan konten terstruktur'
+  },
+  general: {
+    gemini: 'gemini-4-hydrogen',
+    freellmapi: 'meta-llama/llama-3.3-70b-instruct',
+    agent: 'ZERO Core',
+    label: 'Balanced Fast Assistant',
+    rankReason: 'Keseimbangan kecepatan dan akurasi untuk perintah harian'
+  }
+};
 
 let providerConfig: ProviderConfig = {
   mode: 'auto',
+  autoRouting: true,
   freellmApiUrl: process.env.FREELLMAPI_BASE_URL || 'http://localhost:8000/v1',
   freellmApiKey: process.env.FREELLMAPI_API_KEY || 'sk-freellmapi',
-  defaultModel: 'meta-llama/llama-3.3-70b-instruct'
+  defaultModel: 'meta-llama/llama-3.3-70b-instruct',
+  topModels: {
+    coding: { ...TOP_MODEL_CATALOG.coding },
+    reasoning: { ...TOP_MODEL_CATALOG.reasoning },
+    system_ops: { ...TOP_MODEL_CATALOG.system_ops },
+    creative: { ...TOP_MODEL_CATALOG.creative },
+    general: { ...TOP_MODEL_CATALOG.general },
+  }
 };
+
+const jobHistory: AiJob[] = [];
+
+function classifyPromptCategory(text: string): TaskCategory {
+  const lower = text.toLowerCase();
+  if (/(kode|code|bug|debug|refactor|typescript|python|react|rust|tauri|sql|api|function|script|compile|error|stacktrace|html|css|regex)/.test(lower)) {
+    return 'coding';
+  }
+  if (/(arsitektur|architecture|rencana|plan|strategi|analisis mendalam|bandinkan|compare|reason|microservices|workflow|design system|evaluasi|audit)/.test(lower)) {
+    return 'reasoning';
+  }
+  if (/(file|folder|terminal|bash|cmd|jalankan|run|volume|audio|mic|sistem|cpu|ram|workspace|simpan|baca|hapus|restart)/.test(lower)) {
+    return 'system_ops';
+  }
+  if (/(cerita|story|tulis|draft|email|ringkas|summarize|jelaskan|terjemah|translate|ucap|halo|hai|siapa kamu)/.test(lower)) {
+    return 'creative';
+  }
+  return 'general';
+}
+
+function splitMultiStepPrompt(text: string): string[] {
+  // Split compound user requests joined by explicit connectors when sufficiently long
+  const parts = text
+    .split(/\s*(?:\blalu\b|\bkemudian\b|\bsetelah itu\b|\band then\b|\bthen\b|;)\s+/i)
+    .map(p => p.trim())
+    .filter(p => p.length > 6);
+  if (parts.length > 1 && parts.length <= 4) {
+    return parts;
+  }
+  return [text.trim()];
+}
 
 async function startServer() {
   const app = express();
@@ -72,14 +179,14 @@ async function startServer() {
     userMessage: string, 
     geminiModel = 'gemini-4-hydrogen',
     freeModel = providerConfig.defaultModel
-  ): Promise<{ text: string; provider: string }> {
+  ): Promise<{ text: string; provider: string; modelUsed: string }> {
     // 1. If user explicitly selected FreeLLMAPI router only
     if (providerConfig.mode === 'freellmapi') {
       const text = await callFreeLlmApi([
         { role: 'system', content: systemPrompt },
         { role: 'user', content: userMessage }
       ], freeModel);
-      return { text, provider: 'FreeLLMAPI (Multi-Provider Router)' };
+      return { text, provider: 'FreeLLMAPI (Multi-Provider Router)', modelUsed: freeModel };
     }
 
     // 2. Try Gemini first if API key is present
@@ -91,12 +198,16 @@ async function startServer() {
         });
         const response = await chat.sendMessage({ message: userMessage });
         if (response.text) {
-          return { text: response.text, provider: 'Google Gemini' };
+          return { text: response.text, provider: 'Google Gemini', modelUsed: geminiModel };
         }
       } catch (err: any) {
+        if (providerConfig.mode === 'gemini') {
+          throw new Error(`Google Gemini error: ${err.message}`);
+        }
         console.warn('Gemini request rate-limited or failed, falling back to FreeLLMAPI:', err.message);
-        // Fallback to FreeLLMAPI below
       }
+    } else if (providerConfig.mode === 'gemini') {
+      throw new Error('Mode Google Gemini Only aktif, tetapi GEMINI_API_KEY belum diatur.');
     }
 
     // 3. Fallback to FreeLLMAPI (or primary if no Gemini key)
@@ -105,12 +216,113 @@ async function startServer() {
         { role: 'system', content: systemPrompt },
         { role: 'user', content: userMessage }
       ], freeModel);
-      return { text, provider: 'FreeLLMAPI (Unlimited Failover)' };
+      return { text, provider: 'FreeLLMAPI (Unlimited Failover)', modelUsed: freeModel };
     } catch (freeErr: any) {
       if (!process.env.GEMINI_API_KEY) {
-        throw new Error(`Kunci Gemini API belum diatur dan FreeLLMAPI di ${providerConfig.freellmApiUrl} tidak merespons (${freeErr.message}). Silakan jalankan FreeLLMAPI router di laptop Anda atau isi GEMINI_API_KEY.`);
+        throw new Error(`GEMINI_API_KEY belum diatur dan FreeLLMAPI di ${providerConfig.freellmApiUrl} tidak merespons (${freeErr.message}). Jalankan FreeLLMAPI router atau pilih API key di Settings.`);
       }
       throw new Error(`AI Request gagal: ${freeErr.message}`);
+    }
+  }
+
+  function buildAgentInstruction(agent: AgentRole, category: TaskCategory): string {
+    if (agent === 'DeepAI Code') {
+      return `You are DeepAI Code Assistant inside ZERO OS, specialized in pristine production-grade source code, debugging, and refactoring (${category}). Reply concisely in the user's language (Indonesian or English) with clean code blocks.`;
+    }
+    if (agent === 'Hermes Agent') {
+      return `You are Hermes Agent (Nous Hermes 3 architecture) inside ZERO OS, specialized in autonomous multi-step reasoning, architectural decomposition, and engineering decisions (${category}). Provide structured, actionable analysis in the user's language.`;
+    }
+    return `You are ZERO, an elite personal AI laptop & desktop companion with floating avatar integration, voice communication, workspace file control, and system command handling (${category}). Answer concisely, naturally (suitable to be spoken aloud by voice TTS), and accurately in the user's language.`;
+  }
+
+  async function runOrchestratedJob(
+    message: string,
+    forcedAgent?: AgentRole
+  ): Promise<{ text: string; provider: string; job: AiJob }> {
+    const startTime = Date.now();
+    const jobId = `JOB-${Date.now().toString(36).toUpperCase()}`;
+    const rawSubtasks = providerConfig.autoRouting && !forcedAgent ? splitMultiStepPrompt(message) : [message];
+    const primaryCategory = classifyPromptCategory(message);
+    const primarySpec = providerConfig.topModels[primaryCategory];
+    const primaryAgent: AgentRole = forcedAgent || primarySpec.agent;
+
+    const job: AiJob = {
+      id: jobId,
+      prompt: message,
+      primaryCategory,
+      assignedAgent: primaryAgent,
+      selectedModel: providerConfig.mode === 'freellmapi' ? primarySpec.freellmapi : primarySpec.gemini,
+      provider: 'Pending',
+      status: 'classifying',
+      subtasks: rawSubtasks.map((subPrompt, idx) => {
+        const subCategory = classifyPromptCategory(subPrompt);
+        const spec = providerConfig.topModels[subCategory];
+        const subAgent = forcedAgent || spec.agent;
+        return {
+          id: `${jobId}-S${idx + 1}`,
+          category: subCategory,
+          agent: subAgent,
+          model: providerConfig.mode === 'freellmapi' ? spec.freellmapi : spec.gemini,
+          prompt: subPrompt,
+          status: 'pending'
+        };
+      }),
+      createdAt: new Date().toISOString()
+    };
+
+    jobHistory.unshift(job);
+    if (jobHistory.length > 30) jobHistory.pop();
+
+    try {
+      job.status = 'executing';
+      const outputs: string[] = [];
+      let lastProvider = 'Google Gemini';
+      let lastModel = job.selectedModel;
+
+      for (const subtask of job.subtasks) {
+        subtask.status = 'running';
+        const spec = providerConfig.topModels[subtask.category];
+        const sysInstruction = buildAgentInstruction(subtask.agent, subtask.category);
+        try {
+          const result = await executeAiWithFailover(
+            sysInstruction,
+            subtask.prompt,
+            spec.gemini,
+            spec.freellmapi
+          );
+          subtask.status = 'completed';
+          subtask.provider = result.provider;
+          subtask.model = result.modelUsed;
+          lastProvider = result.provider;
+          lastModel = result.modelUsed;
+          outputs.push(
+            job.subtasks.length > 1
+              ? `### [${subtask.agent} • ${subtask.category.toUpperCase()} • ${result.modelUsed}]\n${result.text}`
+              : result.text
+          );
+        } catch (subErr: any) {
+          subtask.status = 'failed';
+          throw subErr;
+        }
+      }
+
+      job.status = 'completed';
+      job.provider = lastProvider;
+      job.selectedModel = lastModel;
+      job.completedAt = new Date().toISOString();
+      job.durationMs = Date.now() - startTime;
+
+      return {
+        text: outputs.join('\n\n'),
+        provider: lastProvider,
+        job
+      };
+    } catch (err: any) {
+      job.status = 'failed';
+      job.error = err.message;
+      job.completedAt = new Date().toISOString();
+      job.durationMs = Date.now() - startTime;
+      throw err;
     }
   }
 
@@ -136,58 +348,67 @@ async function startServer() {
 
   // --- API Routes ---
 
-  // 1. ZERO Core Assistant Chat with Automatic Failover
+  // 1. ZERO Core Assistant Chat with Auto-Agent Routing & Job Handler
   app.post('/api/gemini/chat', async (req, res) => {
     try {
-      const { message } = req.body;
+      const { message, autoRoute = true } = req.body;
       if (!message) return res.status(400).json({ error: 'Message is required' });
 
-      const systemInstruction = `You are ZERO, an elite personal AI laptop assistant featuring floating avatar integration, full command over system files, scripts, audio control, and terminal execution. Answer concisely, professionally, and with authoritative technical precision. Format code blocks clearly when discussing scripts.`;
-
-      const result = await executeAiWithFailover(systemInstruction, message, 'gemini-4-hydrogen', 'meta-llama/llama-3.3-70b-instruct');
-      res.json({ text: result.text, provider: result.provider });
+      const forcedAgent = autoRoute && providerConfig.autoRouting ? undefined : 'ZERO Core';
+      const result = await runOrchestratedJob(message, forcedAgent);
+      res.json({
+        text: result.text,
+        provider: result.provider,
+        job: result.job
+      });
     } catch (error: any) {
       console.error('ZERO Chat Error:', error);
       res.status(500).json({ error: error.message || 'Failed to process AI assistant request.' });
     }
   });
 
-  // 2. Hermes Agent Route with Failover
+  // 2. Hermes Agent Route with Job Tracking & Failover
   app.post('/api/hermes/chat', async (req, res) => {
     try {
       const { message } = req.body;
       if (!message) return res.status(400).json({ error: 'Message is required' });
 
-      const systemInstruction = `You are Hermes Agent (Nous Hermes 3 architecture), an advanced autonomous reasoning and multi-step agent designed for complex problem solving, tool orchestration, and systems engineering. Provide structured, methodical, and expert analytical outputs.`;
-
-      const result = await executeAiWithFailover(systemInstruction, message, 'gemini-4-neon', 'nousresearch/hermes-3-llama-3.1-405b');
-      res.json({ text: result.text, provider: result.provider });
+      const result = await runOrchestratedJob(message, 'Hermes Agent');
+      res.json({ text: result.text, provider: result.provider, job: result.job });
     } catch (error: any) {
       console.error('Hermes Agent Error:', error);
       res.status(500).json({ error: error.message || 'Hermes agent execution failed.' });
     }
   });
 
-  // 3. DeepAI Code Route with Failover
+  // 3. DeepAI Code Route with Job Tracking & Failover
   app.post('/api/deepai/chat', async (req, res) => {
     try {
       const { message } = req.body;
       if (!message) return res.status(400).json({ error: 'Message is required' });
 
-      const systemInstruction = `You are DeepAI Code Assistant, specialized in generating pristine, production-grade source code, debugging complex bugs, refactoring modules, and explaining technical architectures across Python, JavaScript, TypeScript, C++, and Go.`;
-
-      const result = await executeAiWithFailover(systemInstruction, message, 'gemini-4-hydrogen', 'qwen/qwen-2.5-coder-32b-instruct');
-      res.json({ text: result.text, provider: result.provider });
+      const result = await runOrchestratedJob(message, 'DeepAI Code');
+      res.json({ text: result.text, provider: result.provider, job: result.job });
     } catch (error: any) {
       console.error('DeepAI Code Error:', error);
       res.status(500).json({ error: error.message || 'DeepAI Code request failed.' });
     }
   });
 
-  // 4. Provider & FreeLLMAPI Configuration Routes
+  // 4. Job Handler & Top Model Classification Inspection Routes
+  app.get('/api/ai/jobs', (req, res) => {
+    res.json({
+      jobs: jobHistory,
+      topModelCatalog: TOP_MODEL_CATALOG,
+      autoRouting: providerConfig.autoRouting
+    });
+  });
+
+  // 5. Provider & FreeLLMAPI Configuration Routes
   app.get('/api/ai/providers', (req, res) => {
     res.json({
       config: providerConfig,
+      topModelCatalog: TOP_MODEL_CATALOG,
       hasGeminiKey: Boolean(process.env.GEMINI_API_KEY),
       availableProviders: [
         'Google Gemini (Native SDK)',
@@ -200,11 +421,13 @@ async function startServer() {
 
   app.post('/api/ai/providers', (req, res) => {
     try {
-      const { mode, freellmApiUrl, freellmApiKey, defaultModel } = req.body;
+      const { mode, autoRouting, freellmApiUrl, freellmApiKey, defaultModel, topModels } = req.body;
       if (mode) providerConfig.mode = mode;
+      if (typeof autoRouting === 'boolean') providerConfig.autoRouting = autoRouting;
       if (freellmApiUrl) providerConfig.freellmApiUrl = freellmApiUrl;
       if (freellmApiKey !== undefined) providerConfig.freellmApiKey = freellmApiKey;
       if (defaultModel) providerConfig.defaultModel = defaultModel;
+      if (topModels) providerConfig.topModels = { ...providerConfig.topModels, ...topModels };
 
       res.json({ success: true, config: providerConfig });
     } catch (error: any) {
