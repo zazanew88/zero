@@ -9,6 +9,20 @@ import { GoogleGenAI } from '@google/genai';
 const execAsync = promisify(exec);
 const __dirname = path.resolve();
 
+interface ProviderConfig {
+  mode: 'auto' | 'gemini' | 'freellmapi';
+  freellmApiUrl: string;
+  freellmApiKey: string;
+  defaultModel: string;
+}
+
+let providerConfig: ProviderConfig = {
+  mode: 'auto',
+  freellmApiUrl: process.env.FREELLMAPI_BASE_URL || 'http://localhost:8000/v1',
+  freellmApiKey: process.env.FREELLMAPI_API_KEY || 'sk-freellmapi',
+  defaultModel: 'meta-llama/llama-3.3-70b-instruct'
+};
+
 async function startServer() {
   const app = express();
   app.use(express.json());
@@ -23,14 +37,91 @@ async function startServer() {
     },
   });
 
+  // Call FreeLLMAPI / OpenAI-compatible endpoint with failover routing
+  async function callFreeLlmApi(
+    messages: Array<{ role: string; content: string }>, 
+    model = providerConfig.defaultModel
+  ): Promise<string> {
+    const url = `${providerConfig.freellmApiUrl.replace(/\/+$/, '')}/chat/completions`;
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': `Bearer ${providerConfig.freellmApiKey || 'sk-free'}`
+      },
+      body: JSON.stringify({
+        model,
+        messages,
+        temperature: 0.7
+      }),
+      signal: AbortSignal.timeout(15000)
+    });
+
+    if (!res.ok) {
+      const err = await res.text();
+      throw new Error(`FreeLLMAPI HTTP ${res.status}: ${err}`);
+    }
+
+    const data = await res.json();
+    return data.choices?.[0]?.message?.content || 'No response generated from FreeLLMAPI router.';
+  }
+
+  // Unified Multi-Provider Execution with Automatic Failover
+  async function executeAiWithFailover(
+    systemPrompt: string, 
+    userMessage: string, 
+    geminiModel = 'gemini-4-hydrogen',
+    freeModel = providerConfig.defaultModel
+  ): Promise<{ text: string; provider: string }> {
+    // 1. If user explicitly selected FreeLLMAPI router only
+    if (providerConfig.mode === 'freellmapi') {
+      const text = await callFreeLlmApi([
+        { role: 'system', content: systemPrompt },
+        { role: 'user', content: userMessage }
+      ], freeModel);
+      return { text, provider: 'FreeLLMAPI (Multi-Provider Router)' };
+    }
+
+    // 2. Try Gemini first if API key is present
+    if (process.env.GEMINI_API_KEY) {
+      try {
+        const chat = ai.chats.create({
+          model: geminiModel,
+          config: { systemInstruction: systemPrompt }
+        });
+        const response = await chat.sendMessage({ message: userMessage });
+        if (response.text) {
+          return { text: response.text, provider: 'Google Gemini' };
+        }
+      } catch (err: any) {
+        console.warn('Gemini request rate-limited or failed, falling back to FreeLLMAPI:', err.message);
+        // Fallback to FreeLLMAPI below
+      }
+    }
+
+    // 3. Fallback to FreeLLMAPI (or primary if no Gemini key)
+    try {
+      const text = await callFreeLlmApi([
+        { role: 'system', content: systemPrompt },
+        { role: 'user', content: userMessage }
+      ], freeModel);
+      return { text, provider: 'FreeLLMAPI (Unlimited Failover)' };
+    } catch (freeErr: any) {
+      if (!process.env.GEMINI_API_KEY) {
+        throw new Error(`Kunci Gemini API belum diatur dan FreeLLMAPI di ${providerConfig.freellmApiUrl} tidak merespons (${freeErr.message}). Silakan jalankan FreeLLMAPI router di laptop Anda atau isi GEMINI_API_KEY.`);
+      }
+      throw new Error(`AI Request gagal: ${freeErr.message}`);
+    }
+  }
+
   // Mock initial workspace files if none exist
   const workspaceDir = path.join(__dirname, 'workspace');
   if (!fs.existsSync(workspaceDir)) {
     fs.mkdirSync(workspaceDir, { recursive: true });
-    fs.writeFileSync(path.join(workspaceDir, 'hello_jarvis.py'), '# OpenJarvis Python Automation Script\nimport os\n\ndef main():\n    print("Jarvis AI Laptop Assistant initialized successfully.")\n    print(f"Current working directory: {os.getcwd()}")\n\nif __name__ == "__main__":\n    main()\n');
+    fs.writeFileSync(path.join(workspaceDir, 'hello_jarvis.py'), '# ZERO OS Python Automation Script\nimport os\n\ndef main():\n    print("ZERO AI Laptop Assistant initialized successfully.")\n    print(f"Current working directory: {os.getcwd()}")\n\nif __name__ == "__main__":\n    main()\n');
     fs.writeFileSync(path.join(workspaceDir, 'system_config.json'), JSON.stringify({
       version: "3.5.0",
-      assistant: "OpenJarvis Pro",
+      assistant: "ZERO OS",
       voiceMode: "continuous_wake_word",
       soundGain: 85,
       permissions: {
@@ -43,88 +134,115 @@ async function startServer() {
     }, null, 2));
   }
 
-  // API Routes
+  // --- API Routes ---
 
-  // 1. Gemini AI Chat / Voice Command Assistant
+  // 1. ZERO Core Assistant Chat with Automatic Failover
   app.post('/api/gemini/chat', async (req, res) => {
     try {
       const { message } = req.body;
-      if (!message) {
-        return res.status(400).json({ error: 'Message is required' });
-      }
-
-      if (!process.env.GEMINI_API_KEY) {
-        return res.status(400).json({
-          error: 'Gemini API key is not configured. Please add GEMINI_API_KEY in the Settings > Secrets panel.'
-        });
-      }
+      if (!message) return res.status(400).json({ error: 'Message is required' });
 
       const systemInstruction = `You are ZERO, an elite personal AI laptop assistant featuring floating avatar integration, full command over system files, scripts, audio control, and terminal execution. Answer concisely, professionally, and with authoritative technical precision. Format code blocks clearly when discussing scripts.`;
 
-      const chat = ai.chats.create({
-        model: 'gemini-4-hydrogen',
-        config: { systemInstruction }
-      });
-
-      const response = await chat.sendMessage({ message });
-      res.json({ text: response.text || 'ZERO operational. How may I assist your system?' });
+      const result = await executeAiWithFailover(systemInstruction, message, 'gemini-4-hydrogen', 'meta-llama/llama-3.3-70b-instruct');
+      res.json({ text: result.text, provider: result.provider });
     } catch (error: any) {
-      console.error('Gemini Chat Error:', error);
+      console.error('ZERO Chat Error:', error);
       res.status(500).json({ error: error.message || 'Failed to process AI assistant request.' });
     }
   });
 
-  // 2. Hermes Agent Integration Route
+  // 2. Hermes Agent Route with Failover
   app.post('/api/hermes/chat', async (req, res) => {
     try {
       const { message } = req.body;
       if (!message) return res.status(400).json({ error: 'Message is required' });
 
-      if (!process.env.GEMINI_API_KEY) {
-        return res.status(400).json({ error: 'GEMINI_API_KEY required for Hermes Agent reasoning.' });
-      }
-
       const systemInstruction = `You are Hermes Agent (Nous Hermes 3 architecture), an advanced autonomous reasoning and multi-step agent designed for complex problem solving, tool orchestration, and systems engineering. Provide structured, methodical, and expert analytical outputs.`;
 
-      const chat = ai.chats.create({
-        model: 'gemini-4-neon',
-        config: { systemInstruction }
-      });
-
-      const response = await chat.sendMessage({ message });
-      res.json({ text: response.text || 'Hermes Agent online and ready.' });
+      const result = await executeAiWithFailover(systemInstruction, message, 'gemini-4-neon', 'nousresearch/hermes-3-llama-3.1-405b');
+      res.json({ text: result.text, provider: result.provider });
     } catch (error: any) {
       console.error('Hermes Agent Error:', error);
       res.status(500).json({ error: error.message || 'Hermes agent execution failed.' });
     }
   });
 
-  // 3. DeepAI Code Integration Route (https://deepai.org/chat/ai-code)
+  // 3. DeepAI Code Route with Failover
   app.post('/api/deepai/chat', async (req, res) => {
     try {
       const { message } = req.body;
       if (!message) return res.status(400).json({ error: 'Message is required' });
 
-      if (!process.env.GEMINI_API_KEY) {
-        return res.status(400).json({ error: 'GEMINI_API_KEY required for DeepAI Code generation.' });
-      }
-
       const systemInstruction = `You are DeepAI Code Assistant, specialized in generating pristine, production-grade source code, debugging complex bugs, refactoring modules, and explaining technical architectures across Python, JavaScript, TypeScript, C++, and Go.`;
 
-      const chat = ai.chats.create({
-        model: 'gemini-4-hydrogen',
-        config: { systemInstruction }
-      });
-
-      const response = await chat.sendMessage({ message });
-      res.json({ text: response.text || 'DeepAI Code Assistant ready.' });
+      const result = await executeAiWithFailover(systemInstruction, message, 'gemini-4-hydrogen', 'qwen/qwen-2.5-coder-32b-instruct');
+      res.json({ text: result.text, provider: result.provider });
     } catch (error: any) {
       console.error('DeepAI Code Error:', error);
       res.status(500).json({ error: error.message || 'DeepAI Code request failed.' });
     }
   });
 
-  // 4. File System Integration Routes
+  // 4. Provider & FreeLLMAPI Configuration Routes
+  app.get('/api/ai/providers', (req, res) => {
+    res.json({
+      config: providerConfig,
+      hasGeminiKey: Boolean(process.env.GEMINI_API_KEY),
+      availableProviders: [
+        'Google Gemini (Native SDK)',
+        'FreeLLMAPI Local Router (87 Providers, 1,313 Endpoints)',
+        'OpenRouter Free Tier (Llama 3.3, Mistral, Qwen)',
+        'Groq / SambaNova / Cerebras High-Speed Free'
+      ]
+    });
+  });
+
+  app.post('/api/ai/providers', (req, res) => {
+    try {
+      const { mode, freellmApiUrl, freellmApiKey, defaultModel } = req.body;
+      if (mode) providerConfig.mode = mode;
+      if (freellmApiUrl) providerConfig.freellmApiUrl = freellmApiUrl;
+      if (freellmApiKey !== undefined) providerConfig.freellmApiKey = freellmApiKey;
+      if (defaultModel) providerConfig.defaultModel = defaultModel;
+
+      res.json({ success: true, config: providerConfig });
+    } catch (error: any) {
+      res.status(500).json({ error: error.message });
+    }
+  });
+
+  app.get('/api/ai/providers/test', async (req, res) => {
+    const results: any = {
+      gemini: { status: 'untested' },
+      freellmapi: { status: 'untested' }
+    };
+
+    // Test Gemini
+    if (process.env.GEMINI_API_KEY) {
+      try {
+        const chat = ai.chats.create({ model: 'gemini-4-hydrogen' });
+        const resp = await chat.sendMessage({ message: 'Ping' });
+        results.gemini = { status: 'online', sample: resp.text?.slice(0, 50) };
+      } catch (err: any) {
+        results.gemini = { status: 'error', message: err.message };
+      }
+    } else {
+      results.gemini = { status: 'missing_key' };
+    }
+
+    // Test FreeLLMAPI endpoint
+    try {
+      const reply = await callFreeLlmApi([{ role: 'user', content: 'Ping' }]);
+      results.freellmapi = { status: 'online', sample: reply.slice(0, 50) };
+    } catch (err: any) {
+      results.freellmapi = { status: 'offline', message: err.message };
+    }
+
+    res.json(results);
+  });
+
+  // 5. File System Integration Routes
   app.get('/api/files/list', (req, res) => {
     try {
       const getFiles = (dir: string, base = ''): any[] => {
@@ -178,7 +296,7 @@ async function startServer() {
     }
   });
 
-  // 5. Terminal & Script Execution
+  // 6. Terminal & Script Execution
   app.post('/api/terminal/execute', async (req, res) => {
     try {
       const { command } = req.body;
@@ -200,7 +318,7 @@ async function startServer() {
     }
   });
 
-  // 6. System & Audio Control
+  // 7. System & Audio Control
   let systemState = {
     volume: 75,
     muted: false,
@@ -237,7 +355,7 @@ async function startServer() {
 
   const PORT = 3000;
   app.listen(PORT, '0.0.0.0', () => {
-    console.log(`OpenJarvis Pro server running on http://0.0.0.0:${PORT}`);
+    console.log(`ZERO OS server running on http://0.0.0.0:${PORT}`);
   });
 }
 

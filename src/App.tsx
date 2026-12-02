@@ -6,13 +6,20 @@ import {
 } from 'lucide-react';
 import { FloatingAvatar } from './components/FloatingAvatar';
 
+interface ChatMessage {
+  role: 'user' | 'assistant';
+  text: string;
+  time: string;
+  provider?: string;
+}
+
 export default function App() {
   const [activeTab, setActiveTab] = useState<'command' | 'hermes' | 'deepai' | 'files' | 'terminal' | 'system' | 'permissions'>('command');
   const [isOverlayOnly, setIsOverlayOnly] = useState(false);
   
-  // AI Chat & Voice State (Jarvis)
-  const [messages, setMessages] = useState<Array<{ role: 'user' | 'assistant'; text: string; time: string }>>([
-    { role: 'assistant', text: 'ZERO online. All laptop subsystems, local workspace files, and audio controls are fully integrated and secure.', time: 'Just now' }
+  // AI Chat & Voice State (Jarvis / ZERO)
+  const [messages, setMessages] = useState<ChatMessage[]>([
+    { role: 'assistant', text: 'ZERO online. All laptop subsystems, local workspace files, audio controls, and FreeLLMAPI failover router are fully operational.', time: 'Just now', provider: 'Google Gemini / FreeLLMAPI Router' }
   ]);
   const [inputMessage, setInputMessage] = useState('');
   const [isListening, setIsListening] = useState(false);
@@ -20,20 +27,36 @@ export default function App() {
   const chatEndRef = useRef<HTMLDivElement>(null);
 
   // Hermes Agent State
-  const [hermesMessages, setHermesMessages] = useState<Array<{ role: 'user' | 'assistant'; text: string; time: string }>>([
-    { role: 'assistant', text: 'Hermes Agent (Nous Hermes 3 architecture) initialized. Ready for multi-step reasoning, architectural decomposition, and advanced agentic execution.', time: 'Just now' }
+  const [hermesMessages, setHermesMessages] = useState<ChatMessage[]>([
+    { role: 'assistant', text: 'Hermes Agent (Nous Hermes 3 architecture) initialized. Ready for multi-step reasoning, architectural decomposition, and failover-protected execution.', time: 'Just now', provider: 'Nous Hermes 3 / Failover Router' }
   ]);
   const [hermesInput, setHermesInput] = useState('');
   const [hermesThinking, setHermesThinking] = useState(false);
   const hermesEndRef = useRef<HTMLDivElement>(null);
 
   // DeepAI Code State
-  const [deepaiMessages, setDeepaiMessages] = useState<Array<{ role: 'user' | 'assistant'; text: string; time: string }>>([
-    { role: 'assistant', text: 'DeepAI Code Assistant connected (deepai.org/chat/ai-code integration). Paste your coding task, bug report, or architectural question below.', time: 'Just now' }
+  const [deepaiMessages, setDeepaiMessages] = useState<ChatMessage[]>([
+    { role: 'assistant', text: 'DeepAI Code Assistant connected (deepai.org/chat/ai-code integration). Paste your coding task, bug report, or architectural question below.', time: 'Just now', provider: 'DeepAI Code / Qwen 2.5 Coder' }
   ]);
   const [deepaiInput, setDeepaiInput] = useState('');
   const [deepaiThinking, setDeepaiThinking] = useState(false);
   const deepaiEndRef = useRef<HTMLDivElement>(null);
+
+  // FreeLLMAPI & AI Provider Router State
+  const [providerConfig, setProviderConfig] = useState<{
+    mode: 'auto' | 'gemini' | 'freellmapi';
+    freellmApiUrl: string;
+    freellmApiKey: string;
+    defaultModel: string;
+  }>({
+    mode: 'auto',
+    freellmApiUrl: 'http://localhost:8000/v1',
+    freellmApiKey: 'sk-freellmapi',
+    defaultModel: 'meta-llama/llama-3.3-70b-instruct'
+  });
+  const [providerStatus, setProviderStatus] = useState<any>(null);
+  const [testingProviders, setTestingProviders] = useState(false);
+  const [savingProvider, setSavingProvider] = useState(false);
 
   // File Workspace State
   const [files, setFiles] = useState<any[]>([]);
@@ -65,6 +88,7 @@ export default function App() {
   useEffect(() => {
     fetchFiles();
     fetchSystemState();
+    fetchProviderConfig();
   }, []);
 
   useEffect(() => {
@@ -168,6 +192,48 @@ export default function App() {
     }
   };
 
+  const fetchProviderConfig = async () => {
+    try {
+      const res = await fetch('/api/ai/providers');
+      const data = await res.json();
+      if (data.config) {
+        setProviderConfig(data.config);
+      }
+    } catch (err) {
+      console.error('Failed to fetch AI provider config:', err);
+    }
+  };
+
+  const saveProviderConfig = async (newConfig: Partial<typeof providerConfig>) => {
+    setSavingProvider(true);
+    try {
+      const updated = { ...providerConfig, ...newConfig };
+      setProviderConfig(updated);
+      await fetch('/api/ai/providers', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(updated)
+      });
+    } catch (err) {
+      console.error('Failed to save provider config:', err);
+    } finally {
+      setSavingProvider(false);
+    }
+  };
+
+  const testProviders = async () => {
+    setTestingProviders(true);
+    try {
+      const res = await fetch('/api/ai/providers/test');
+      const data = await res.json();
+      setProviderStatus(data);
+    } catch (err: any) {
+      setProviderStatus({ error: err.message });
+    } finally {
+      setTestingProviders(false);
+    }
+  };
+
   const handleSendMessage = async (textToSend?: string) => {
     const text = textToSend || inputMessage;
     if (!text.trim()) return;
@@ -184,14 +250,15 @@ export default function App() {
         body: JSON.stringify({ message: text })
       });
       const data = await res.json();
-      const aiMsg = { 
-        role: 'assistant' as const, 
+      const aiMsg: ChatMessage = { 
+        role: 'assistant', 
         text: data.text || data.error || 'Operation completed.', 
-        time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) 
+        time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+        provider: data.provider
       };
       setMessages(prev => [...prev, aiMsg]);
     } catch (err) {
-      setMessages(prev => [...prev, { role: 'assistant', text: 'Error connecting to Jarvis core.', time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) }]);
+      setMessages(prev => [...prev, { role: 'assistant', text: 'Error connecting to ZERO core.', time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }), provider: 'Local Fallback' }]);
     } finally {
       setIsThinking(false);
     }
@@ -213,14 +280,15 @@ export default function App() {
         body: JSON.stringify({ message: text })
       });
       const data = await res.json();
-      const aiMsg = { 
-        role: 'assistant' as const, 
+      const aiMsg: ChatMessage = { 
+        role: 'assistant', 
         text: data.text || data.error || 'Hermes execution completed.', 
-        time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) 
+        time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+        provider: data.provider
       };
       setHermesMessages(prev => [...prev, aiMsg]);
     } catch (err) {
-      setHermesMessages(prev => [...prev, { role: 'assistant', text: 'Error communicating with Hermes Agent.', time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) }]);
+      setHermesMessages(prev => [...prev, { role: 'assistant', text: 'Error communicating with Hermes Agent.', time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }), provider: 'Local Fallback' }]);
     } finally {
       setHermesThinking(false);
     }
@@ -242,14 +310,15 @@ export default function App() {
         body: JSON.stringify({ message: text })
       });
       const data = await res.json();
-      const aiMsg = { 
-        role: 'assistant' as const, 
+      const aiMsg: ChatMessage = { 
+        role: 'assistant', 
         text: data.text || data.error || 'DeepAI Code completed.', 
-        time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) 
+        time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+        provider: data.provider
       };
       setDeepaiMessages(prev => [...prev, aiMsg]);
     } catch (err) {
-      setDeepaiMessages(prev => [...prev, { role: 'assistant', text: 'Error communicating with DeepAI Code.', time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) }]);
+      setDeepaiMessages(prev => [...prev, { role: 'assistant', text: 'Error communicating with DeepAI Code.', time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }), provider: 'Local Fallback' }]);
     } finally {
       setDeepaiThinking(false);
     }
@@ -456,6 +525,12 @@ export default function App() {
                         : 'bg-slate-800/90 border border-slate-700/60 text-slate-100 rounded-tl-none font-mono whitespace-pre-wrap'
                     }`}>
                       {msg.text}
+                      {msg.provider && msg.role === 'assistant' && (
+                        <div className="mt-2 pt-2 border-t border-slate-700/50 flex items-center gap-1.5 text-[10px] text-cyan-400 font-mono">
+                          <Sparkles className="w-3 h-3 text-cyan-400" />
+                          <span>Routing via {msg.provider}</span>
+                        </div>
+                      )}
                     </div>
                   </div>
                 ))}
@@ -524,6 +599,12 @@ export default function App() {
                         : 'bg-slate-800/90 border border-purple-900/40 text-slate-100 rounded-tl-none font-mono whitespace-pre-wrap'
                     }`}>
                       {msg.text}
+                      {msg.provider && msg.role === 'assistant' && (
+                        <div className="mt-2 pt-2 border-t border-purple-900/50 flex items-center gap-1.5 text-[10px] text-purple-300 font-mono">
+                          <Bot className="w-3 h-3 text-purple-400" />
+                          <span>Routing via {msg.provider}</span>
+                        </div>
+                      )}
                     </div>
                   </div>
                 ))}
@@ -592,6 +673,12 @@ export default function App() {
                         : 'bg-slate-800/90 border border-emerald-900/40 text-slate-100 rounded-tl-none font-mono whitespace-pre-wrap'
                     }`}>
                       {msg.text}
+                      {msg.provider && msg.role === 'assistant' && (
+                        <div className="mt-2 pt-2 border-t border-emerald-900/50 flex items-center gap-1.5 text-[10px] text-emerald-300 font-mono">
+                          <Code className="w-3 h-3 text-emerald-400" />
+                          <span>Routing via {msg.provider}</span>
+                        </div>
+                      )}
                     </div>
                   </div>
                 ))}
@@ -874,6 +961,152 @@ export default function App() {
                     </div>
                   );
                 })}
+              </div>
+            </div>
+
+            {/* FreeLLMAPI Failover & Multi-Provider Router Panel */}
+            <div className="rounded-2xl bg-slate-900/60 border border-slate-800 p-6 space-y-6">
+              <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-slate-800/80 pb-5">
+                <div className="flex items-center gap-3">
+                  <div className="p-2.5 rounded-xl bg-cyan-500/10 border border-cyan-500/30">
+                    <Zap className="w-6 h-6 text-cyan-400" />
+                  </div>
+                  <div>
+                    <div className="flex items-center gap-2">
+                      <h3 className="text-lg font-bold text-white">FreeLLMAPI & AI Provider Router</h3>
+                      <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-cyan-500/20 text-cyan-300 border border-cyan-500/40">
+                        Anti-Quota Limits
+                      </span>
+                    </div>
+                    <p className="text-xs text-slate-400">
+                      Integrasi FreeLLMAPI (tashfeenahmed/freellmapi): 87 provider gratis, 1,313 model endpoints dengan failover otomatis jika Google Gemini terkena rate limit atau kuota habis.
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <button
+                    onClick={testProviders}
+                    disabled={testingProviders}
+                    className="px-4 py-2 bg-slate-800 hover:bg-slate-700 text-xs font-mono font-medium rounded-xl border border-slate-700 text-slate-200 transition-colors flex items-center gap-2"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 text-cyan-400 ${testingProviders ? 'animate-spin' : ''}`} />
+                    {testingProviders ? 'Testing Endpoints...' : 'Test Connection'}
+                  </button>
+                </div>
+              </div>
+
+              {/* Status Test Banner */}
+              {providerStatus && (
+                <div className="p-4 rounded-xl bg-slate-950/80 border border-slate-800 text-xs font-mono space-y-2">
+                  <div className="text-slate-300 font-bold flex items-center gap-2">
+                    <Activity className="w-4 h-4 text-cyan-400" /> Connection Test Results:
+                  </div>
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-1">
+                    <div className="p-3 rounded-lg bg-slate-900 border border-slate-800 flex items-center justify-between">
+                      <span className="text-slate-400">Google Gemini (Native):</span>
+                      <span className={`font-bold px-2 py-0.5 rounded ${
+                        providerStatus.gemini?.status === 'online' ? 'text-emerald-400 bg-emerald-500/10' :
+                        providerStatus.gemini?.status === 'missing_key' ? 'text-amber-400 bg-amber-500/10' :
+                        'text-rose-400 bg-rose-500/10'
+                      }`}>
+                        {providerStatus.gemini?.status === 'online' ? 'ONLINE (Ready)' :
+                         providerStatus.gemini?.status === 'missing_key' ? 'NO API KEY (Failover Active)' :
+                         'OFFLINE / RATE-LIMITED'}
+                      </span>
+                    </div>
+                    <div className="p-3 rounded-lg bg-slate-900 border border-slate-800 flex items-center justify-between">
+                      <span className="text-slate-400">FreeLLMAPI Router:</span>
+                      <span className={`font-bold px-2 py-0.5 rounded ${
+                        providerStatus.freellmapi?.status === 'online' ? 'text-emerald-400 bg-emerald-500/10' :
+                        'text-amber-400 bg-amber-500/10'
+                      }`}>
+                        {providerStatus.freellmapi?.status === 'online' ? 'ONLINE (87 Providers)' :
+                         'STANDBY / LOCAL OFFLINE'}
+                      </span>
+                    </div>
+                  </div>
+                  {providerStatus.freellmapi?.status === 'offline' && (
+                    <p className="text-[11px] text-amber-400/90 pt-1">
+                      Catatan: Untuk mengaktifkan router lokal FreeLLMAPI, jalankan <code>docker run -d -p 8000:8000 ghcr.io/tashfeenahmed/freellmapi:latest</code> di laptop Anda.
+                    </p>
+                  )}
+                </div>
+              )}
+
+              {/* Mode Selection */}
+              <div>
+                <label className="block text-xs font-mono text-slate-300 mb-2">Routing Mode</label>
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                  {[
+                    {
+                      id: 'auto',
+                      title: 'Auto Failover (Recommended)',
+                      desc: 'Gunakan Gemini lebih dahulu; jika rate-limited atau tanpa API key, otomatis rute ke FreeLLMAPI.'
+                    },
+                    {
+                      id: 'freellmapi',
+                      title: 'FreeLLMAPI Router Only',
+                      desc: 'Pakai 87 provider gratis (Llama 3.3, Mistral, Qwen) tanpa batas token kuota.'
+                    },
+                    {
+                      id: 'gemini',
+                      title: 'Google Gemini Only',
+                      desc: 'Gunakan Google Gemini SDK langsung (membutuhkan kuota API key).'
+                    }
+                  ].map((modeOption) => (
+                    <button
+                      key={modeOption.id}
+                      onClick={() => saveProviderConfig({ mode: modeOption.id as any })}
+                      className={`p-4 rounded-xl text-left border transition-all ${
+                        providerConfig.mode === modeOption.id
+                          ? 'bg-cyan-500/15 border-cyan-500/60 shadow-lg shadow-cyan-500/10'
+                          : 'bg-slate-950/60 border-slate-800 hover:border-slate-700'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between mb-1.5">
+                        <span className="text-xs font-bold text-white">{modeOption.title}</span>
+                        {providerConfig.mode === modeOption.id && (
+                          <CheckCircle2 className="w-4 h-4 text-cyan-400" />
+                        )}
+                      </div>
+                      <p className="text-[11px] text-slate-400">{modeOption.desc}</p>
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* FreeLLMAPI Base URL & Default Model */}
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-2">
+                <div>
+                  <label className="block text-xs font-mono text-slate-400 mb-1.5">
+                    FreeLLMAPI Endpoint URL
+                  </label>
+                  <input
+                    type="text"
+                    value={providerConfig.freellmApiUrl}
+                    onChange={(e) => setProviderConfig(prev => ({ ...prev, freellmApiUrl: e.target.value }))}
+                    onBlur={(e) => saveProviderConfig({ freellmApiUrl: e.target.value })}
+                    placeholder="http://localhost:8000/v1"
+                    className="w-full bg-slate-950 border border-slate-800 rounded-xl px-4 py-2.5 text-xs font-mono text-white focus:outline-none focus:border-cyan-500"
+                  />
+                  <p className="text-[10px] text-slate-500 mt-1">Default: http://localhost:8000/v1 (OpenAI compatible)</p>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-mono text-slate-400 mb-1.5">
+                    Default FreeLLMAPI Model
+                  </label>
+                  <input
+                    type="text"
+                    value={providerConfig.defaultModel}
+                    onChange={(e) => setProviderConfig(prev => ({ ...prev, defaultModel: e.target.value }))}
+                    onBlur={(e) => saveProviderConfig({ defaultModel: e.target.value })}
+                    placeholder="meta-llama/llama-3.3-70b-instruct"
+                    className="w-full bg-slate-950 border border-slate-800 rounded-xl px-4 py-2.5 text-xs font-mono text-white focus:outline-none focus:border-cyan-500"
+                  />
+                  <p className="text-[10px] text-slate-500 mt-1">Contoh: nousresearch/hermes-3-llama-3.1-405b, qwen/qwen-2.5-coder-32b-instruct</p>
+                </div>
               </div>
             </div>
           </div>

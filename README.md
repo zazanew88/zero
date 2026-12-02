@@ -10,7 +10,8 @@
   <img src="https://img.shields.io/badge/Avatar-3D_Anime_Physics-cyan" alt="Avatar" />
   <img src="https://img.shields.io/badge/Desktop-Tauri_v2_Overlay-blue" alt="Tauri" />
   <img src="https://img.shields.io/badge/AI-Gemini_+_Hermes_+_DeepAI-purple" alt="AI" />
-  <img src="https://img.shields.io/badge/Platform-Windows_10%2F11-emerald" alt="Windows" />
+  <img src="https://img.shields.io/badge/Router-FreeLLMAPI_(87_Providers)-emerald" alt="FreeLLMAPI" />
+  <img src="https://img.shields.io/badge/Platform-Windows_10%2F11-blue" alt="Windows" />
 </p>
 
 ---
@@ -19,10 +20,11 @@
 
 **ZERO OS** adalah asisten laptop pribadi generasi baru yang menggabungkan kemampuan eksekusi sistem lokal (file workspace, terminal script, volume master) dengan **avatar robot anime interaktif (ZERO)** yang dapat terbang bebas di atas layar desktop Windows Anda secara *borderless*, transparan, dan *always-on-top* dengan *selective click-through*.
 
-Didukung oleh arsitektur AI multi-agen:
-- **ZERO Core AI (Gemini 4)**: Kontrol sistem laptop, manajemen file lokal, dan perintah suara real-time.
+Didukung oleh arsitektur AI multi-agen dengan **Automatic Failover Router**:
+- **ZERO Core AI (Gemini 4 & Llama 3.3)**: Kontrol sistem laptop, manajemen file lokal, dan perintah suara real-time.
 - **Hermes Agent (Nous Hermes 3)**: Perencanaan tugas multi-langkah (*agentic workflow*) dan penalaran mendalam.
-- **DeepAI Code (`deepai.org/chat/ai-code`)**: Pembuatan kode presisi, debugging instan, dan refactoring lintas bahasa pemrograman.
+- **DeepAI Code (`deepai.org/chat/ai-code` / Qwen 2.5 Coder)**: Pembuatan kode presisi, debugging instan, dan refactoring lintas bahasa pemrograman.
+- **FreeLLMAPI Multi-Provider Failover ([tashfeenahmed/freellmapi](https://github.com/tashfeenahmed/freellmapi))**: Menghubungkan 87 free AI provider dan 1,313 endpoints (~10.1 Miliar token/bulan) sebagai failover otomatis ketika API key Gemini habis atau rate-limited.
 
 ---
 
@@ -59,6 +61,15 @@ Didukung oleh arsitektur AI multi-agen:
 - **Audio & Telemetry Control:** Pengaturan master volume suara, gain mic, muting, serta monitor alokasi RAM dan penggunaan CPU.
 - **Granular Security Permissions:** Panel kendali izin untuk Mikrofon, File System, Terminal Execution, dan Jaringan.
 
+### 4. 🛡️ FreeLLMAPI Integration & Anti-Quota Failover Router
+- **Zero API Key Blocker:** Memanfaatkan repositori open-source [FreeLLMAPI](https://github.com/tashfeenahmed/freellmapi) untuk mengagregasi 87 provider AI gratis, 1,313 model endpoints, dan kuota ~10.1 Miliar token/bulan.
+- **Automatic Fallback:** Ketika kuota Google Gemini habis atau terjadi rate limiting (`429 Too Many Requests`), server otomatis mengalihkan request ke router FreeLLMAPI lokal tanpa interupsi atau error ke pengguna.
+- **Model Mapping Cerdas:**
+  - `ZERO Chat`: `gemini-4-hydrogen` -> `meta-llama/llama-3.3-70b-instruct`
+  - `Hermes Agent`: `gemini-4-neon` -> `nousresearch/hermes-3-llama-3.1-405b`
+  - `DeepAI Code`: `gemini-4-hydrogen` -> `qwen/qwen-2.5-coder-32b-instruct`
+- **Provider Attribution Badge:** Setiap respon asisten menampilkan badge sumber perutean (`via Google Gemini` atau `via FreeLLMAPI`).
+
 ---
 
 ## 🛠️ Tech Stack
@@ -66,7 +77,9 @@ Didukung oleh arsitektur AI multi-agen:
 - **Desktop Shell:** [Tauri v2](https://v2.tauri.app/) (Rust)
 - **Frontend:** React 19, TypeScript, Vite, Tailwind CSS v4, Lucide Icons, Motion
 - **Backend Service:** Express.js, Node.js (`server.ts`)
-- **AI Engine:** `@google/genai` (Gemini 4 Hydrogen & Neon)
+- **AI Engine & Router:**
+  - `@google/genai` (Google Gemini 4 Native SDK)
+  - [FreeLLMAPI](https://github.com/tashfeenahmed/freellmapi) (OpenAI-compatible Multi-Provider Router)
 - **Asset Processing:** HTML5 Canvas BFS Flood-fill & ImageMagick
 
 ---
@@ -94,15 +107,25 @@ Salin `.env.example` ke `.env`:
 ```bash
 cp .env.example .env
 ```
-Isi `GEMINI_API_KEY` Anda di file `.env` (diperlukan untuk fungsi chat AI dan agen).
+Isi konfigurasi di file `.env`:
+- `GEMINI_API_KEY`: Kunci API Google Gemini (opsional jika menggunakan FreeLLMAPI).
+- `FREELLMAPI_BASE_URL`: URL router FreeLLMAPI (default: `http://localhost:8000/v1`).
+- `FREELLMAPI_API_KEY`: Kunci router (default: `sk-freellmapi`).
 
-### 4. (Opsional) Batch Konversi Aset Transparan
+### 4. (Rekomendasi) Menjalankan FreeLLMAPI Router Lokal
+Untuk mendapatkan kuota AI tanpa batas (10.1 Miliar token/bulan dari 87 provider gratis), jalankan container FreeLLMAPI di laptop Anda:
+```bash
+docker run -d --name freellmapi -p 8000:8000 ghcr.io/tashfeenahmed/freellmapi:latest
+```
+Router otomatis berjalan di `http://localhost:8000/v1` dan ZERO OS akan otomatis memanfaatkannya sebagai jalur utama atau failover saat Gemini limit.
+
+### 5. (Opsional) Batch Konversi Aset Transparan
 Jika Anda menambahkan gambar JPG baru ke `/public/assets/aistudio/`:
 ```bash
 npm run convert-assets
 ```
 
-### 5. Menjalankan Aplikasi
+### 6. Menjalankan Aplikasi
 
 #### A. Mode Web Dev Server:
 ```bash
