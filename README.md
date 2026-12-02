@@ -1,0 +1,174 @@
+# ZERO OS — Personal Laptop Assistant & Desktop Companion
+
+<p align="center">
+  <img src="public/assets/aistudio/zero-greeting_ef4c8ccc.png" alt="ZERO Desktop Companion" width="220" />
+  <br>
+  <strong>Autonomous AI Desktop Companion with Transparent Windows Overlay, Local File Integration & Multi-Agent Intelligence</strong>
+</p>
+
+<p align="center">
+  <img src="https://img.shields.io/badge/Avatar-3D_Anime_Physics-cyan" alt="Avatar" />
+  <img src="https://img.shields.io/badge/Desktop-Tauri_v2_Overlay-blue" alt="Tauri" />
+  <img src="https://img.shields.io/badge/AI-Gemini_+_Hermes_+_DeepAI-purple" alt="AI" />
+  <img src="https://img.shields.io/badge/Platform-Windows_10%2F11-emerald" alt="Windows" />
+</p>
+
+---
+
+## 🌟 Overview
+
+**ZERO OS** adalah asisten laptop pribadi generasi baru yang menggabungkan kemampuan eksekusi sistem lokal (file workspace, terminal script, volume master) dengan **avatar robot anime interaktif (ZERO)** yang dapat terbang bebas di atas layar desktop Windows Anda secara *borderless*, transparan, dan *always-on-top* dengan *selective click-through*.
+
+Didukung oleh arsitektur AI multi-agen:
+- **ZERO Core AI (Gemini 4)**: Kontrol sistem laptop, manajemen file lokal, dan perintah suara real-time.
+- **Hermes Agent (Nous Hermes 3)**: Perencanaan tugas multi-langkah (*agentic workflow*) dan penalaran mendalam.
+- **DeepAI Code (`deepai.org/chat/ai-code`)**: Pembuatan kode presisi, debugging instan, dan refactoring lintas bahasa pemrograman.
+
+---
+
+## ✨ Fitur Utama
+
+### 1. 🤖 Avatar 3D Anime Floating Companion
+- **Autonomous Waypoint Gliding:** ZERO melayang bebas dan menjelajahi seluruh sudut layar laptop secara mandiri menggunakan fisika *Linear Interpolation (Lerp)* yang halus.
+- **Dynamic Banking Tilt & Thruster Glow:** Memiringkan badan secara aerodinamis saat berbelok ke kiri/kanan dan dilengkapi efek pendorong jet neon cyan di bawah kaki.
+- **Double-Buffer Crossfade Layer:** Pergantian antar-ekspresi dilakukan dengan transisi crossfade 250ms tanpa kedipan patah (*no hard cuts*).
+- **12 Visual States Lengkap:**
+  - `spawn`: Animasi muncul dramatis (*scale-up* + *cyan burst glow*).
+  - `greeting`: Pose melambaikan tangan menyapa.
+  - `listening`: Tangan ke telinga dengan gelombang aura saat perintah suara aktif.
+  - `loading`: Pose konsentrasi loading sirkuit.
+  - `processing`: Otak hologram berputar saat AI sedang berpikir.
+  - `speaking`: Gelombang suara aktif saat asisten menjawab.
+  - `confused`: Pose tanda tanya saat input butuh klarifikasi.
+  - `waiting`: Pose siaga siap menerima perintah.
+  - `updating`: Halo sirkuit berputar saat konfigurasi diperbarui.
+  - `sleep`: Mode tidur santai (tanda Zzz) otomatis setelah 45 detik tidak ada aktivitas.
+  - `doneprocessing`: Tampil otomatis selama 1,8 detik dengan lencana hijau `COMPLETED` setelah tugas selesai.
+  - `despawning`: Animasi menghilang lembut (*scale-down* + *fade-out*).
+
+### 2. 🪟 Windows Desktop Transparent Overlay (Tauri v2)
+- **Always-on-Top & Borderless:** ZERO mengambang di atas semua aplikasi Windows (desktop, browser, IDE, game) tanpa bingkai kotak.
+- **Selective Click-Through:** 
+  - Seluruh area layar di luar tubuh ZERO tembus pandang dan tembus klik (*click-through*), sehingga Anda dapat mengklik ikon desktop atau aplikasi di bawahnya tanpa terganggu.
+  - Saat kursor mouse menyentuh ZERO atau menu dialognya, kendali mouse otomatis aktif sehingga ZERO dapat langsung diklik, diseret (*drag & drop*), atau diajak bicara.
+- **Overlay Mode Toggle:** Tombol satu klik untuk menyembunyikan panel dashboard dan membiarkan ZERO melayang bebas di layar.
+
+### 3. 💻 Integrasi Sistem & Laptop Workspace
+- **Local File Workspace:** Membaca, mengedit, dan menyimpan file skrip di direktori lokal secara aman.
+- **Terminal Execution:** Menjalankan perintah bash/cmd, skrip Python (`python3 hello_jarvis.py`), dan utilitas Node.js dengan output konsol real-time.
+- **Audio & Telemetry Control:** Pengaturan master volume suara, gain mic, muting, serta monitor alokasi RAM dan penggunaan CPU.
+- **Granular Security Permissions:** Panel kendali izin untuk Mikrofon, File System, Terminal Execution, dan Jaringan.
+
+---
+
+## 🛠️ Tech Stack
+
+- **Desktop Shell:** [Tauri v2](https://v2.tauri.app/) (Rust)
+- **Frontend:** React 19, TypeScript, Vite, Tailwind CSS v4, Lucide Icons, Motion
+- **Backend Service:** Express.js, Node.js (`server.ts`)
+- **AI Engine:** `@google/genai` (Gemini 4 Hydrogen & Neon)
+- **Asset Processing:** HTML5 Canvas BFS Flood-fill & ImageMagick
+
+---
+
+## 🚀 Panduan Instalasi & Menjalankan
+
+### Persyaratan Sistem
+- **Node.js** >= 18.x ([Download](https://nodejs.org/))
+- **Rust Toolchain** & Cargo ([Download via rustup](https://rustup.rs/))
+- **Sistem Operasi:** Windows 10 / 11 (64-bit)
+
+### 1. Clone Repository
+```bash
+git clone https://github.com/zazanew88/zero.git
+cd zero
+```
+
+### 2. Install Dependencies
+```bash
+npm install
+```
+
+### 3. Konfigurasi Environment Variable
+Salin `.env.example` ke `.env`:
+```bash
+cp .env.example .env
+```
+Isi `GEMINI_API_KEY` Anda di file `.env` (diperlukan untuk fungsi chat AI dan agen).
+
+### 4. (Opsional) Batch Konversi Aset Transparan
+Jika Anda menambahkan gambar JPG baru ke `/public/assets/aistudio/`:
+```bash
+npm run convert-assets
+```
+
+### 5. Menjalankan Aplikasi
+
+#### A. Mode Web Dev Server:
+```bash
+npm run dev
+```
+Buka browser di `http://localhost:3000`.
+
+#### B. Mode Desktop Overlay Windows (Tauri Dev):
+```bash
+npm run tauri dev
+```
+*ZERO akan langsung terbang melayang transparan di atas desktop Windows Anda.*
+
+#### C. Build Installer `.exe` Windows:
+```bash
+npm run tauri build
+```
+File installer siap pakai akan dihasilkan di folder `src-tauri/target/release/bundle/nsis/` atau `src-tauri/target/release/zero.exe`.
+
+---
+
+## 📁 Struktur Direktori Proyek
+
+```text
+zero/
+├── public/
+│   └── assets/
+│       └── aistudio/
+│           ├── zero-*.png               # Aset PNG transparan 32-bit bersih
+│           └── zero-*.jpg               # Aset JPG asli
+├── scripts/
+│   └── convert_assets.mjs               # Skrip flood-fill background removal
+├── src/
+│   ├── components/
+│   │   └── FloatingAvatar.tsx           # Avatar 3D anime, crossfade, & click-through
+│   ├── App.tsx                          # Workspace Dashboard & Overlay Mode Controller
+│   ├── index.css                        # Transparansi window & keyframes animasi
+│   └── main.tsx
+├── src-tauri/
+│   ├── capabilities/
+│   │   └── default.json                 # Tauri v2 window permissions
+│   ├── src/
+│   │   └── main.rs                      # Rust desktop entry point
+│   ├── build.rs
+│   ├── Cargo.toml                       # Konfigurasi Rust
+│   └── tauri.conf.json                  # Konfigurasi desktop transparent overlay
+├── workspace/                           # Direktori file lokal dan skrip otomasi
+├── package.json
+├── server.ts                            # Full-stack backend API & AI proxy
+└── tsconfig.json
+```
+
+---
+
+## 🎮 Kontrol & Interaksi
+
+| Aksi | Perilaku ZERO |
+| :--- | :--- |
+| **Klik Karakter ZERO** | Membuka menu aksi, mengubah ekspresi pose secara acak, dan mengeluarkan balon dialog (*speech bubble*). |
+| **Klik & Drag Mouse** | Menyeret ZERO ke posisi mana pun di layar; saat dilepas ZERO akan melanjutkan rute terbangnya. |
+| **Hover Kursor Mouse** | Mengaktifkan interaktivitas mouse (menonaktifkan *click-through*). |
+| **Tombol Voice Wake** | Mengaktifkan mikrofon dan mengubah ZERO ke mode `listening`. |
+| **Mode Inaktivitas (45s)** | ZERO otomatis tertidur santai dalam mode `sleep` (Zzz). |
+| **Overlay Mode** | Menyembunyikan dashboard workspace dan membiarkan ZERO meluncur bebas di layar monitor. |
+
+---
+
+## 📄 Lisensi
+Distributed under the Apache-2.0 License.
