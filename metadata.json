@@ -1,0 +1,12 @@
+{
+  "name": "ZERO - Personal Laptop Assistant",
+  "description": "Advanced AI laptop assistant with local file integration, script execution, system audio control, and voice commands powered by Gemini.",
+  "requestFramePermissions": [
+    "microphone",
+    "clipboard-read",
+    "clipboard-write"
+  ],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
