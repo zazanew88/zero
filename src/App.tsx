@@ -71,15 +71,16 @@ export default function App() {
     mode: 'auto' | 'gemini' | 'freellmapi';
     autoRouting: boolean;
     freellmApiUrl: string;
-    freellmApiKey: string;
     defaultModel: string;
   }>({
     mode: 'auto',
     autoRouting: true,
-    freellmApiUrl: 'http://localhost:8000/v1',
-    freellmApiKey: 'sk-freellmapi',
-    defaultModel: 'meta-llama/llama-3.3-70b-instruct'
+    freellmApiUrl: 'http://localhost:3001/v1',
+    defaultModel: 'auto'
   });
+  const [hasFreeLlmApiKey, setHasFreeLlmApiKey] = useState(false);
+  const [detectingFreeLlm, setDetectingFreeLlm] = useState(false);
+  const [detectResult, setDetectResult] = useState<{ detectedUrl: string | null; models: string[]; source: string } | null>(null);
   const [topModelCatalog, setTopModelCatalog] = useState<Record<string, { gemini: string; freellmapi: string; agent: string; label: string; rankReason: string }>>({});
   const [jobs, setJobs] = useState<JobInfo[]>([]);
   const [providerStatus, setProviderStatus] = useState<any>(null);
@@ -228,11 +229,30 @@ export default function App() {
       if (data.config) {
         setProviderConfig(data.config);
       }
+      if (typeof data.hasFreeLlmApiKey === 'boolean') {
+        setHasFreeLlmApiKey(data.hasFreeLlmApiKey);
+      }
       if (data.topModelCatalog) {
         setTopModelCatalog(data.topModelCatalog);
       }
     } catch (err) {
       console.error('Failed to fetch AI provider config:', err);
+    }
+  };
+
+  const detectFreeLlmEndpoint = async () => {
+    setDetectingFreeLlm(true);
+    try {
+      const res = await fetch('/api/ai/providers/detect');
+      const data = await res.json();
+      setDetectResult(data);
+      if (data.detectedUrl) {
+        setProviderConfig(prev => ({ ...prev, freellmApiUrl: data.detectedUrl }));
+      }
+    } catch (err) {
+      console.error('Failed to detect FreeLLMAPI endpoint:', err);
+    } finally {
+      setDetectingFreeLlm(false);
     }
   };
 
@@ -1179,6 +1199,14 @@ export default function App() {
 
                 <div className="flex items-center gap-2">
                   <button
+                    onClick={detectFreeLlmEndpoint}
+                    disabled={detectingFreeLlm}
+                    className="px-4 py-2 bg-cyan-500/15 hover:bg-cyan-500/25 text-xs font-mono font-medium rounded-xl border border-cyan-500/40 text-cyan-300 transition-colors flex items-center gap-2"
+                  >
+                    <Wifi className={`w-3.5 h-3.5 ${detectingFreeLlm ? 'animate-pulse' : ''}`} />
+                    {detectingFreeLlm ? 'Scanning :3001 & :31415...' : 'Auto-Detect Local'}
+                  </button>
+                  <button
                     onClick={testProviders}
                     disabled={testingProviders}
                     className="px-4 py-2 bg-slate-800 hover:bg-slate-700 text-xs font-mono font-medium rounded-xl border border-slate-700 text-slate-200 transition-colors flex items-center gap-2"
@@ -1188,6 +1216,22 @@ export default function App() {
                   </button>
                 </div>
               </div>
+
+              {detectResult && (
+                <div className="p-3.5 rounded-xl bg-slate-950/80 border border-slate-800 text-xs font-mono flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <span className="text-slate-400">Auto-Detect: </span>
+                    {detectResult.detectedUrl ? (
+                      <span className="text-emerald-400 font-bold">{detectResult.source} ditemukan di {detectResult.detectedUrl}</span>
+                    ) : (
+                      <span className="text-amber-400">Belum ditemukan server aktif di :3001 atau :31415 (pastikan FreeLLMAPI sedang berjalan).</span>
+                    )}
+                  </div>
+                  {detectResult.models && detectResult.models.length > 0 && (
+                    <span className="text-cyan-400">{detectResult.models.length} model siap pakai</span>
+                  )}
+                </div>
+              )}
 
               {/* Status Test Banner */}
               {providerStatus && (
@@ -1209,19 +1253,19 @@ export default function App() {
                       </span>
                     </div>
                     <div className="p-3 rounded-lg bg-slate-900 border border-slate-800 flex items-center justify-between">
-                      <span className="text-slate-400">FreeLLMAPI Router:</span>
+                      <span className="text-slate-400">FreeLLMAPI Router ({providerStatus.freellmapi?.endpoint || providerConfig.freellmApiUrl}):</span>
                       <span className={`font-bold px-2 py-0.5 rounded ${
                         providerStatus.freellmapi?.status === 'online' ? 'text-emerald-400 bg-emerald-500/10' :
                         'text-amber-400 bg-amber-500/10'
                       }`}>
-                        {providerStatus.freellmapi?.status === 'online' ? 'ONLINE (87 Providers)' :
+                        {providerStatus.freellmapi?.status === 'online' ? `ONLINE (${providerStatus.freellmapi?.source || '87 Providers'})` :
                          'STANDBY / LOCAL OFFLINE'}
                       </span>
                     </div>
                   </div>
                   {providerStatus.freellmapi?.status === 'offline' && (
                     <p className="text-[11px] text-amber-400/90 pt-1">
-                      Catatan: Untuk mengaktifkan router lokal FreeLLMAPI, jalankan <code>docker run -d -p 8000:8000 ghcr.io/tashfeenahmed/freellmapi:latest</code> di laptop Anda.
+                      Cara mengaktifkan: install <b>FreeLLMAPI Desktop App</b> (Microsoft Store, port <code>31415</code>) atau jalankan server Docker via <code>curl -fsSL https://freellmapi.co/install.sh | bash</code> (port <code>3001</code>), lalu isi <code>FREELLMAPI_API_KEY</code> (format <code>freellmapi-...</code>) di file <code>.env</code>.
                     </p>
                   )}
                 </div>
@@ -1319,33 +1363,71 @@ export default function App() {
               {/* FreeLLMAPI Base URL & Default Model */}
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-2">
                 <div>
-                  <label className="block text-xs font-mono text-slate-400 mb-1.5">
-                    FreeLLMAPI Endpoint URL
-                  </label>
+                  <div className="flex items-center justify-between mb-1.5">
+                    <label className="block text-xs font-mono text-slate-400">
+                      FreeLLMAPI Endpoint URL
+                    </label>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => saveProviderConfig({ freellmApiUrl: 'http://localhost:3001/v1' })}
+                        className="text-[10px] font-mono px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-cyan-300"
+                      >
+                        Server :3001
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => saveProviderConfig({ freellmApiUrl: 'http://127.0.0.1:31415/v1' })}
+                        className="text-[10px] font-mono px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-purple-300"
+                      >
+                        Windows App :31415
+                      </button>
+                    </div>
+                  </div>
                   <input
                     type="text"
                     value={providerConfig.freellmApiUrl}
                     onChange={(e) => setProviderConfig(prev => ({ ...prev, freellmApiUrl: e.target.value }))}
                     onBlur={(e) => saveProviderConfig({ freellmApiUrl: e.target.value })}
-                    placeholder="http://localhost:8000/v1"
+                    placeholder="http://localhost:3001/v1"
                     className="w-full bg-slate-950 border border-slate-800 rounded-xl px-4 py-2.5 text-xs font-mono text-white focus:outline-none focus:border-cyan-500"
                   />
-                  <p className="text-[10px] text-slate-500 mt-1">Default: http://localhost:8000/v1 (OpenAI compatible)</p>
+                  <p className="text-[10px] text-slate-500 mt-1">
+                    Unified Key di server (.env): <span className={hasFreeLlmApiKey ? 'text-emerald-400' : 'text-amber-400'}>{hasFreeLlmApiKey ? 'TERPASANG (freellmapi-...)' : 'Opsional / belum diset di .env'}</span>
+                  </p>
                 </div>
 
                 <div>
-                  <label className="block text-xs font-mono text-slate-400 mb-1.5">
-                    Default FreeLLMAPI Model
-                  </label>
+                  <div className="flex items-center justify-between mb-1.5">
+                    <label className="block text-xs font-mono text-slate-400">
+                      Default FreeLLMAPI Model
+                    </label>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => saveProviderConfig({ defaultModel: 'auto' })}
+                        className="text-[10px] font-mono px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-emerald-300"
+                      >
+                        auto
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => saveProviderConfig({ defaultModel: 'fusion' })}
+                        className="text-[10px] font-mono px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-amber-300"
+                      >
+                        fusion
+                      </button>
+                    </div>
+                  </div>
                   <input
                     type="text"
                     value={providerConfig.defaultModel}
                     onChange={(e) => setProviderConfig(prev => ({ ...prev, defaultModel: e.target.value }))}
                     onBlur={(e) => saveProviderConfig({ defaultModel: e.target.value })}
-                    placeholder="meta-llama/llama-3.3-70b-instruct"
+                    placeholder="auto"
                     className="w-full bg-slate-950 border border-slate-800 rounded-xl px-4 py-2.5 text-xs font-mono text-white focus:outline-none focus:border-cyan-500"
                   />
-                  <p className="text-[10px] text-slate-500 mt-1">Contoh: nousresearch/hermes-3-llama-3.1-405b, qwen/qwen-2.5-coder-32b-instruct</p>
+                  <p className="text-[10px] text-slate-500 mt-1">Gunakan virtual model <code>auto</code> (smart chain) atau <code>fusion</code> (multi-model synthesis)</p>
                 </div>
               </div>
 

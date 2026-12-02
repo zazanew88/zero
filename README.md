@@ -64,11 +64,11 @@ Didukung oleh arsitektur AI multi-agen dengan **Automatic Failover Router**:
 ### 4. 🛡️ FreeLLMAPI Integration & Anti-Quota Failover Router
 - **Zero API Key Blocker:** Memanfaatkan repositori open-source [FreeLLMAPI](https://github.com/tashfeenahmed/freellmapi) untuk mengagregasi 87 provider AI gratis, 1,313 model endpoints, dan kuota ~10.1 Miliar token/bulan.
 - **Automatic Fallback:** Ketika kuota Google Gemini habis atau terjadi rate limiting (`429 Too Many Requests`), server otomatis mengalihkan request ke router FreeLLMAPI lokal tanpa interupsi atau error ke pengguna.
-- **Model Mapping Cerdas:**
-  - `ZERO Chat`: `gemini-4-hydrogen` -> `meta-llama/llama-3.3-70b-instruct`
-  - `Hermes Agent`: `gemini-4-hydrogen` -> `nousresearch/hermes-3-llama-3.1-405b`
-  - `DeepAI Code`: `gemini-4-hydrogen` -> `qwen/qwen-2.5-coder-32b-instruct`
-- **Provider Attribution Badge:** Setiap respon asisten menampilkan badge sumber perutean (`via Google Gemini` atau `via FreeLLMAPI`).
+- **Model Mapping & Virtual Routing Cerdas:**
+  - `ZERO Core`: `gemini-4-hydrogen` -> `auto` (Smart Fallback Chain)
+  - `Hermes Agent`: `gemini-4-hydrogen` -> `fusion` (Multi-Model Parallel Synthesis)
+  - `DeepAI Code`: `gemini-4-hydrogen` -> `qwen/qwen-2.5-coder-32b-instruct` (otomatis fallback ke `auto`)
+- **Provider Attribution Badge:** Setiap respon asisten menampilkan badge sumber perutean (`via Google Gemini` atau `via FreeLLMAPI`) beserta info Agent & Top Model.
 
 ### 5. 🧠 Auto-Orchestrator, Job Handler & Komunikasi Suara Dua Arah
 - **Auto-Set Model Agent & Task Splitting:** Mengklasifikasikan intent prompt secara otomatis (`coding`, `reasoning`, `system_ops`, `creative`, `general`), memecah perintah majemuk multi-langkah, dan menetapkan agen (`ZERO Core`, `Hermes Agent`, `DeepAI Code`) beserta **Top Model** terbaik.
@@ -114,15 +114,25 @@ cp .env.example .env
 ```
 Isi konfigurasi di file `.env`:
 - `GEMINI_API_KEY`: Kunci API Google Gemini (opsional jika menggunakan FreeLLMAPI).
-- `FREELLMAPI_BASE_URL`: URL router FreeLLMAPI (default: `http://localhost:8000/v1`).
-- `FREELLMAPI_API_KEY`: Kunci router (default: `sk-freellmapi`).
+- `FREELLMAPI_BASE_URL`:
+  - Server / Docker (default): `http://localhost:3001/v1`
+  - Windows Desktop App (Microsoft Store): `http://127.0.0.1:31415/v1`
+- `FREELLMAPI_API_KEY`: **Unified API Key** (format `freellmapi-...`) yang disalin dari halaman **Keys** di dashboard FreeLLMAPI.
+- `FREELLMAPI_MODEL`: Gunakan `auto` (smart chain routing) atau `fusion` (multi-model synthesis).
 
 ### 4. (Rekomendasi) Menjalankan FreeLLMAPI Router Lokal
-Untuk mendapatkan kuota AI tanpa batas (10.1 Miliar token/bulan dari 87 provider gratis), jalankan container FreeLLMAPI di laptop Anda:
+Untuk mendapatkan kuota AI tanpa batas (~10.1 Miliar token/bulan dari 87 provider gratis), pilih salah satu cara berikut sesuai sistem Anda:
+
+**Opsi A — Windows Desktop App (Termudah di Windows 10/11):**
+1. Install **FreeLLMAPI** dari Microsoft Store (atau installer `.exe` dari [GitHub Releases](https://github.com/tashfeenahmed/freellmapi/releases/latest)).
+2. Buka aplikasi -> masuk halaman **Keys**, tambahkan API key gratis Anda (Groq, Google, OpenRouter, Cloudflare, dll.), lalu salin **Unified API Key** (`freellmapi-...`).
+3. Desktop App berjalan di `http://127.0.0.1:31415/v1` (ZERO OS memiliki tombol **Auto-Detect Local** di tab Permissions untuk langsung menemukannya).
+
+**Opsi B — Docker / Server One-Liner (Linux, macOS, WSL):**
 ```bash
-docker run -d --name freellmapi -p 8000:8000 ghcr.io/tashfeenahmed/freellmapi:latest
+curl -fsSL https://freellmapi.co/install.sh | bash
 ```
-Router otomatis berjalan di `http://localhost:8000/v1` dan ZERO OS akan otomatis memanfaatkannya sebagai jalur utama atau failover saat Gemini limit.
+Buka dashboard di `http://localhost:3001`, tambahkan key provider di halaman **Keys**, lalu salin **Unified API Key** (`freellmapi-...`) ke `.env`. Router otomatis melayani endpoint OpenAI-compatible di `http://localhost:3001/v1`.
 
 ### 5. (Opsional) Batch Konversi Aset Transparan
 Jika Anda menambahkan gambar JPG baru ke `/public/assets/aistudio/`:

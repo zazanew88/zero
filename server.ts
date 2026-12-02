@@ -52,44 +52,49 @@ const TOP_MODEL_CATALOG: Record<TaskCategory, { gemini: string; freellmapi: stri
     freellmapi: 'qwen/qwen-2.5-coder-32b-instruct',
     agent: 'DeepAI Code',
     label: 'Code & Debugging Top Tier',
-    rankReason: 'Optimasi generasi kode, refactoring, dan debugging presisi tinggi'
+    rankReason: 'Optimasi generasi kode, refactoring, dan debugging presisi tinggi (otomatis fallback ke virtual model "auto" di FreeLLMAPI)'
   },
   reasoning: {
     gemini: 'gemini-4-hydrogen',
-    freellmapi: 'nousresearch/hermes-3-llama-3.1-405b',
+    freellmapi: 'fusion',
     agent: 'Hermes Agent',
-    label: 'Deep Reasoning & Architecture',
-    rankReason: 'Penalaran multi-langkah, perencanaan arsitektur, dan analisis kompleks'
+    label: 'Deep Reasoning & Fusion Synthesis',
+    rankReason: 'Penalaran multi-langkah menggunakan mode "fusion" (sintesis paralel multi-model di FreeLLMAPI)'
   },
   system_ops: {
     gemini: 'gemini-4-hydrogen',
-    freellmapi: 'meta-llama/llama-3.3-70b-instruct',
+    freellmapi: 'auto',
     agent: 'ZERO Core',
     label: 'OS, Workspace & Terminal Ops',
-    rankReason: 'Respons cepat untuk kontrol laptop, skrip terminal, dan manajemen file'
+    rankReason: 'Respons cepat menggunakan smart routing "auto" dari FreeLLMAPI'
   },
   creative: {
     gemini: 'gemini-4-hydrogen',
-    freellmapi: 'mistralai/mistral-large-latest',
+    freellmapi: 'auto',
     agent: 'ZERO Core',
     label: 'Voice Dialogue & Creative',
-    rankReason: 'Komunikasi natural dua arah dan penyusunan konten terstruktur'
+    rankReason: 'Komunikasi natural dua arah dengan model tercepat yang tersedia'
   },
   general: {
     gemini: 'gemini-4-hydrogen',
-    freellmapi: 'meta-llama/llama-3.3-70b-instruct',
+    freellmapi: 'auto',
     agent: 'ZERO Core',
     label: 'Balanced Fast Assistant',
-    rankReason: 'Keseimbangan kecepatan dan akurasi untuk perintah harian'
+    rankReason: 'Keseimbangan kecepatan dan reliabilitas via FreeLLMAPI "auto"'
   }
 };
+
+function normalizeFreeLlmBaseUrl(rawUrl: string): string {
+  const trimmed = (rawUrl || 'http://localhost:3001/v1').trim().replace(/\/+$/, '');
+  return trimmed.endsWith('/v1') ? trimmed : `${trimmed}/v1`;
+}
 
 let providerConfig: ProviderConfig = {
   mode: 'auto',
   autoRouting: true,
-  freellmApiUrl: process.env.FREELLMAPI_BASE_URL || 'http://localhost:8000/v1',
-  freellmApiKey: process.env.FREELLMAPI_API_KEY || 'sk-freellmapi',
-  defaultModel: 'meta-llama/llama-3.3-70b-instruct',
+  freellmApiUrl: normalizeFreeLlmBaseUrl(process.env.FREELLMAPI_BASE_URL || 'http://localhost:3001/v1'),
+  freellmApiKey: process.env.FREELLMAPI_API_KEY || '',
+  defaultModel: process.env.FREELLMAPI_MODEL || 'auto',
   topModels: {
     coding: { ...TOP_MODEL_CATALOG.coding },
     reasoning: { ...TOP_MODEL_CATALOG.reasoning },
@@ -144,25 +149,78 @@ async function startServer() {
     },
   });
 
-  // Call FreeLLMAPI / OpenAI-compatible endpoint with failover routing
+  // Probe active FreeLLMAPI endpoints (Self-hosted :3001/v1 and Windows Desktop App :31415/v1)
+  async function detectFreeLlmEndpoint(): Promise<{ detectedUrl: string | null; models: string[]; source: string }> {
+    const candidates = Array.from(new Set([
+      normalizeFreeLlmBaseUrl(providerConfig.freellmApiUrl),
+      'http://127.0.0.1:31415/v1',
+      'http://localhost:3001/v1'
+    ]));
+
+    for (const baseUrl of candidates) {
+      try {
+        const headers: Record<string, string> = {};
+        if (providerConfig.freellmApiKey) {
+          headers['Authorization'] = `Bearer ${providerConfig.freellmApiKey}`;
+        }
+        const res = await fetch(`${baseUrl}/models`, {
+          headers,
+          signal: AbortSignal.timeout(2000)
+        });
+        if (res.ok || res.status === 401) {
+          let models: string[] = [];
+          if (res.ok) {
+            const body = await res.json().catch(() => ({}));
+            models = Array.isArray(body.data) ? body.data.map((m: any) => m.id).slice(0, 20) : [];
+          }
+          const source = baseUrl.includes('31415')
+            ? 'FreeLLMAPI Windows Desktop App'
+            : baseUrl.includes('3001')
+              ? 'FreeLLMAPI Server / Docker'
+              : 'Custom FreeLLMAPI Endpoint';
+          return { detectedUrl: baseUrl, models, source };
+        }
+      } catch {
+        // Continue probing next candidate
+      }
+    }
+
+    return { detectedUrl: null, models: [], source: 'offline' };
+  }
+
+  // Call FreeLLMAPI / OpenAI-compatible endpoint with automatic model fallback to virtual "auto"
   async function callFreeLlmApi(
     messages: Array<{ role: string; content: string }>, 
     model = providerConfig.defaultModel
   ): Promise<string> {
-    const url = `${providerConfig.freellmApiUrl.replace(/\/+$/, '')}/chat/completions`;
-    const res = await fetch(url, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'Authorization': `Bearer ${providerConfig.freellmApiKey || 'sk-free'}`
-      },
-      body: JSON.stringify({
-        model,
-        messages,
-        temperature: 0.7
-      }),
-      signal: AbortSignal.timeout(15000)
-    });
+    const baseUrl = normalizeFreeLlmBaseUrl(providerConfig.freellmApiUrl);
+    const url = `${baseUrl}/chat/completions`;
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json'
+    };
+    if (providerConfig.freellmApiKey) {
+      headers['Authorization'] = `Bearer ${providerConfig.freellmApiKey}`;
+    }
+
+    const sendChat = async (targetModel: string) => {
+      return fetch(url, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          model: targetModel,
+          messages,
+          temperature: 0.7
+        }),
+        signal: AbortSignal.timeout(20000)
+      });
+    };
+
+    let res = await sendChat(model);
+
+    // If specific model is not enabled in user's FreeLLMAPI fallback chain, automatically retry with FreeLLMAPI virtual model "auto"
+    if (!res.ok && (res.status === 400 || res.status === 404) && model !== 'auto') {
+      res = await sendChat('auto');
+    }
 
     if (!res.ok) {
       const err = await res.text();
@@ -405,31 +463,57 @@ async function startServer() {
   });
 
   // 5. Provider & FreeLLMAPI Configuration Routes
+  function getSanitizedProviderConfig() {
+    return {
+      mode: providerConfig.mode,
+      autoRouting: providerConfig.autoRouting,
+      freellmApiUrl: providerConfig.freellmApiUrl,
+      defaultModel: providerConfig.defaultModel,
+      topModels: providerConfig.topModels
+    };
+  }
+
   app.get('/api/ai/providers', (req, res) => {
     res.json({
-      config: providerConfig,
+      config: getSanitizedProviderConfig(),
       topModelCatalog: TOP_MODEL_CATALOG,
       hasGeminiKey: Boolean(process.env.GEMINI_API_KEY),
+      hasFreeLlmApiKey: Boolean(providerConfig.freellmApiKey && providerConfig.freellmApiKey !== 'freellmapi-your-unified-key'),
       availableProviders: [
         'Google Gemini (Native SDK)',
-        'FreeLLMAPI Local Router (87 Providers, 1,313 Endpoints)',
-        'OpenRouter Free Tier (Llama 3.3, Mistral, Qwen)',
-        'Groq / SambaNova / Cerebras High-Speed Free'
+        'FreeLLMAPI Server / Docker (http://localhost:3001/v1)',
+        'FreeLLMAPI Windows Desktop App (http://127.0.0.1:31415/v1)',
+        'Virtual Smart Models: auto & fusion (87 Providers, 1,313 Endpoints)'
       ]
     });
   });
 
   app.post('/api/ai/providers', (req, res) => {
     try {
-      const { mode, autoRouting, freellmApiUrl, freellmApiKey, defaultModel, topModels } = req.body;
+      const { mode, autoRouting, freellmApiUrl, defaultModel, topModels } = req.body;
       if (mode) providerConfig.mode = mode;
       if (typeof autoRouting === 'boolean') providerConfig.autoRouting = autoRouting;
-      if (freellmApiUrl) providerConfig.freellmApiUrl = freellmApiUrl;
-      if (freellmApiKey !== undefined) providerConfig.freellmApiKey = freellmApiKey;
+      if (freellmApiUrl) providerConfig.freellmApiUrl = normalizeFreeLlmBaseUrl(freellmApiUrl);
       if (defaultModel) providerConfig.defaultModel = defaultModel;
       if (topModels) providerConfig.topModels = { ...providerConfig.topModels, ...topModels };
 
-      res.json({ success: true, config: providerConfig });
+      res.json({ success: true, config: getSanitizedProviderConfig() });
+    } catch (error: any) {
+      res.status(500).json({ error: error.message });
+    }
+  });
+
+  app.get('/api/ai/providers/detect', async (req, res) => {
+    try {
+      const detection = await detectFreeLlmEndpoint();
+      if (detection.detectedUrl) {
+        providerConfig.freellmApiUrl = detection.detectedUrl;
+      }
+      res.json({
+        ...detection,
+        activeUrl: providerConfig.freellmApiUrl,
+        hasFreeLlmApiKey: Boolean(providerConfig.freellmApiKey)
+      });
     } catch (error: any) {
       res.status(500).json({ error: error.message });
     }
@@ -454,12 +538,25 @@ async function startServer() {
       results.gemini = { status: 'missing_key' };
     }
 
-    // Test FreeLLMAPI endpoint
+    // Auto-probe FreeLLMAPI or test configured endpoint
     try {
-      const reply = await callFreeLlmApi([{ role: 'user', content: 'Ping' }]);
-      results.freellmapi = { status: 'online', sample: reply.slice(0, 50) };
+      const detection = await detectFreeLlmEndpoint();
+      if (detection.detectedUrl) {
+        providerConfig.freellmApiUrl = detection.detectedUrl;
+      }
+      const reply = await callFreeLlmApi([{ role: 'user', content: 'Ping' }], providerConfig.defaultModel || 'auto');
+      results.freellmapi = {
+        status: 'online',
+        endpoint: providerConfig.freellmApiUrl,
+        source: detection.source,
+        sample: reply.slice(0, 50)
+      };
     } catch (err: any) {
-      results.freellmapi = { status: 'offline', message: err.message };
+      results.freellmapi = {
+        status: 'offline',
+        endpoint: providerConfig.freellmApiUrl,
+        message: err.message
+      };
     }
 
     res.json(results);
