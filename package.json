@@ -4,15 +4,15 @@
   "version": "1.1.0",
   "type": "module",
   "scripts": {
-    "dev": "tsx server.ts",
-    "build": "vite build",
-    "build:release": "vite build && node scripts/build_release.mjs",
+    "dev": "node ./node_modules/tsx/dist/cli.mjs server.ts",
+    "build": "node ./node_modules/vite/bin/vite.js build",
+    "build:release": "node ./node_modules/vite/bin/vite.js build && node scripts/build_release.mjs",
     "start": "node scripts/start_prod.mjs",
-    "preview": "vite preview",
+    "preview": "node ./node_modules/vite/bin/vite.js preview",
     "clean": "node scripts/clean.mjs",
     "convert-assets": "node scripts/convert_assets.mjs",
-    "tauri": "tauri",
-    "lint": "tsc --noEmit"
+    "tauri": "node ./node_modules/@tauri-apps/cli/tauri.js",
+    "lint": "node ./node_modules/typescript/bin/tsc --noEmit"
   },
   "dependencies": {
     "@google/genai": "^2.4.0",
