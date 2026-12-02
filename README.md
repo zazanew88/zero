@@ -126,7 +126,7 @@ Untuk mendapatkan kuota AI tanpa batas (~10.1 Miliar token/bulan dari 87 provide
 **Opsi A — Windows Desktop App (Termudah di Windows 10/11):**
 1. Install **FreeLLMAPI** dari Microsoft Store (atau installer `.exe` dari [GitHub Releases](https://github.com/tashfeenahmed/freellmapi/releases/latest)).
 2. Buka aplikasi -> masuk halaman **Keys**, tambahkan API key gratis Anda (Groq, Google, OpenRouter, Cloudflare, dll.), lalu salin **Unified API Key** (`freellmapi-...`).
-3. Desktop App berjalan di `http://127.0.0.1:31415/v1` (ZERO OS memiliki tombol **Auto-Detect Local** di tab Permissions untuk langsung menemukannya).
+3. Desktop App berjalan di `http://127.0.0.1:31415/v1`. Klik tombol **Auto-Detect Local** di tab Permissions untuk mendeteksi endpoint aktif dan **menyimpan otomatis `FREELLMAPI_BASE_URL` & `FREELLMAPI_MODEL` ke file `.env` lokal** tanpa salah ketik.
 
 **Opsi B — Docker / Server One-Liner (Linux, macOS, WSL):**
 ```bash
@@ -154,11 +154,20 @@ npm run tauri dev
 ```
 *ZERO akan langsung terbang melayang transparan di atas desktop Windows Anda.*
 
-#### C. Build Installer `.exe` Windows:
+#### C. Build Release Production Bundle & Auto-Update:
+```bash
+npm run build:release
+npm start
+```
+Perintah `npm run build:release` menghasilkan frontend production (`dist/`), arsip rilis (`release/zero-os-v<version>-bundle.tar.gz`), serta manifest (`release/latest.json`).
+
+ZERO OS juga memiliki sistem **Auto-Update & Release Status** bawaan di tab **Permissions** yang otomatis mengecek rilis terbaru dari GitHub (`zazanew88/zero`) dan mendukung pembaruan satu klik (**Update Now**).
+
+#### D. Build Installer `.exe` Windows (Lokal & GitHub Actions):
 ```bash
 npm run tauri build
 ```
-File installer siap pakai akan dihasilkan di folder `src-tauri/target/release/bundle/nsis/` atau `src-tauri/target/release/zero.exe`.
+File installer siap pakai akan dihasilkan di folder `src-tauri/target/release/bundle/nsis/` atau `src-tauri/target/release/zero.exe`. Setiap push tag `v*` ke GitHub juga otomatis memicu workflow `.github/workflows/release.yml` untuk membangun installer `.exe` / `.msi` Windows secara otomatis dan mengunggahnya ke GitHub Releases.
 
 ---
 

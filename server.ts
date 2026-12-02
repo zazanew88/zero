@@ -1,3 +1,4 @@
+import 'dotenv/config';
 import express from 'express';
 import { createServer as createViteServer } from 'vite';
 import path from 'path';
@@ -87,6 +88,61 @@ const TOP_MODEL_CATALOG: Record<TaskCategory, { gemini: string; freellmapi: stri
 function normalizeFreeLlmBaseUrl(rawUrl: string): string {
   const trimmed = (rawUrl || 'http://localhost:3001/v1').trim().replace(/\/+$/, '');
   return trimmed.endsWith('/v1') ? trimmed : `${trimmed}/v1`;
+}
+
+const ALLOWED_ENV_KEYS = new Set(['FREELLMAPI_BASE_URL', 'FREELLMAPI_MODEL']);
+
+function persistEnvVars(updates: Record<string, string>): { saved: boolean; updatedKeys: string[]; error?: string } {
+  try {
+    const envPath = path.join(__dirname, '.env');
+    const existing = fs.existsSync(envPath) ? fs.readFileSync(envPath, 'utf8') : '';
+    const lines = existing ? existing.split(/\r?\n/) : [];
+    const updatedKeys: string[] = [];
+
+    const sanitizedEntries = Object.entries(updates)
+      .filter(([key, val]) => ALLOWED_ENV_KEYS.has(key) && typeof val === 'string' && val.trim().length > 0)
+      .map(([key, val]) => [key, val.replace(/[\r\n"]/g, '').trim()] as const);
+
+    for (const [key, cleanVal] of sanitizedEntries) {
+      const formattedLine = `${key}=${cleanVal}`;
+      const idx = lines.findIndex((line) => new RegExp(`^\\s*${key}\\s*=`).test(line));
+      if (idx >= 0) {
+        lines[idx] = formattedLine;
+      } else {
+        lines.push(formattedLine);
+      }
+      process.env[key] = cleanVal;
+      updatedKeys.push(key);
+    }
+
+    const finalContent = lines.filter((line, i) => !(i === lines.length - 1 && line === '')).join('\n') + '\n';
+    fs.writeFileSync(envPath, finalContent, 'utf8');
+    return { saved: true, updatedKeys };
+  } catch (err: any) {
+    return { saved: false, updatedKeys: [], error: err.message };
+  }
+}
+
+function compareSemver(a: string, b: string): number {
+  const pa = a.replace(/^v/i, '').split('.').map((n) => parseInt(n, 10) || 0);
+  const pb = b.replace(/^v/i, '').split('.').map((n) => parseInt(n, 10) || 0);
+  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+    const na = pa[i] || 0;
+    const nb = pb[i] || 0;
+    if (na > nb) return 1;
+    if (na < nb) return -1;
+  }
+  return 0;
+}
+
+function readLocalPackageVersion(): string {
+  try {
+    const pkgPath = path.join(__dirname, 'package.json');
+    const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
+    return pkg.version || '1.1.0';
+  } catch {
+    return '1.1.0';
+  }
 }
 
 let providerConfig: ProviderConfig = {
@@ -497,7 +553,17 @@ async function startServer() {
       if (defaultModel) providerConfig.defaultModel = defaultModel;
       if (topModels) providerConfig.topModels = { ...providerConfig.topModels, ...topModels };
 
-      res.json({ success: true, config: getSanitizedProviderConfig() });
+      const envUpdates: Record<string, string> = {};
+      if (freellmApiUrl) envUpdates.FREELLMAPI_BASE_URL = providerConfig.freellmApiUrl;
+      if (defaultModel) envUpdates.FREELLMAPI_MODEL = providerConfig.defaultModel;
+      const envResult = Object.keys(envUpdates).length > 0 ? persistEnvVars(envUpdates) : { saved: false, updatedKeys: [] };
+
+      res.json({
+        success: true,
+        config: getSanitizedProviderConfig(),
+        envSaved: envResult.saved,
+        updatedEnvKeys: envResult.updatedKeys
+      });
     } catch (error: any) {
       res.status(500).json({ error: error.message });
     }
@@ -506,13 +572,24 @@ async function startServer() {
   app.get('/api/ai/providers/detect', async (req, res) => {
     try {
       const detection = await detectFreeLlmEndpoint();
+      let envResult: { saved: boolean; updatedKeys: string[]; error?: string } = { saved: false, updatedKeys: [] };
+
       if (detection.detectedUrl) {
         providerConfig.freellmApiUrl = detection.detectedUrl;
+        const targetModel = providerConfig.defaultModel || 'auto';
+        envResult = persistEnvVars({
+          FREELLMAPI_BASE_URL: detection.detectedUrl,
+          FREELLMAPI_MODEL: targetModel
+        });
       }
+
       res.json({
         ...detection,
         activeUrl: providerConfig.freellmApiUrl,
-        hasFreeLlmApiKey: Boolean(providerConfig.freellmApiKey)
+        hasFreeLlmApiKey: Boolean(providerConfig.freellmApiKey),
+        envSaved: envResult.saved,
+        updatedEnvKeys: envResult.updatedKeys,
+        envPath: envResult.saved ? '.env' : null
       });
     } catch (error: any) {
       res.status(500).json({ error: error.message });
@@ -588,31 +665,42 @@ async function startServer() {
     }
   });
 
+  function resolveWorkspacePath(filePath: string): string {
+    const resolvedBase = path.resolve(workspaceDir);
+    const resolvedTarget = path.resolve(resolvedBase, filePath);
+    if (!resolvedTarget.startsWith(resolvedBase + path.sep)) {
+      throw new Error('Invalid file path outside workspace directory');
+    }
+    return resolvedTarget;
+  }
+
   app.post('/api/files/read', (req, res) => {
     try {
       const { filePath } = req.body;
-      if (!filePath) return res.status(400).json({ error: 'File path required' });
-      const safePath = path.join(workspaceDir, filePath);
+      if (!filePath || typeof filePath !== 'string') return res.status(400).json({ error: 'File path required' });
+      const safePath = resolveWorkspacePath(filePath);
       if (!fs.existsSync(safePath)) {
         return res.status(404).json({ error: 'File not found' });
       }
       const content = fs.readFileSync(safePath, 'utf8');
       res.json({ content, path: filePath });
     } catch (error: any) {
-      res.status(500).json({ error: error.message });
+      res.status(400).json({ error: error.message });
     }
   });
 
   app.post('/api/files/write', (req, res) => {
     try {
       const { filePath, content } = req.body;
-      if (!filePath || content === undefined) return res.status(400).json({ error: 'File path and content required' });
-      const safePath = path.join(workspaceDir, filePath);
+      if (!filePath || typeof filePath !== 'string' || content === undefined) {
+        return res.status(400).json({ error: 'File path and content required' });
+      }
+      const safePath = resolveWorkspacePath(filePath);
       fs.mkdirSync(path.dirname(safePath), { recursive: true });
-      fs.writeFileSync(safePath, content, 'utf8');
+      fs.writeFileSync(safePath, String(content), 'utf8');
       res.json({ success: true, path: filePath });
     } catch (error: any) {
-      res.status(500).json({ error: error.message });
+      res.status(400).json({ error: error.message });
     }
   });
 
@@ -666,12 +754,158 @@ async function startServer() {
     }
   });
 
-  // Setup Vite middleware for React frontend in development
-  const vite = await createViteServer({
-    server: { middlewareMode: true },
-    appType: 'spa',
+  // 8. Auto-Update & GitHub Release Endpoints
+  const GITHUB_REPO = 'zazanew88/zero';
+
+  app.get('/api/system/update/check', async (req, res) => {
+    const currentVersion = readLocalPackageVersion();
+    let localCommit = 'unknown';
+    try {
+      const { stdout } = await execAsync('git rev-parse --short HEAD', { cwd: __dirname, timeout: 3000 });
+      localCommit = stdout.trim();
+    } catch {
+      // Running outside git repository
+    }
+
+    let latestVersion = currentVersion;
+    let latestTag = `v${currentVersion}`;
+    let releaseUrl = `https://github.com/${GITHUB_REPO}/releases`;
+    let releaseNotes = '';
+    let assets: Array<{ name: string; size: number; downloadUrl: string }> = [];
+    let remoteCommit = localCommit;
+    let checkError: string | null = null;
+
+    try {
+      const [releaseRes, commitRes] = await Promise.all([
+        fetch(`https://api.github.com/repos/${GITHUB_REPO}/releases/latest`, {
+          headers: { 'User-Agent': 'ZERO-OS-Updater', Accept: 'application/vnd.github+json' },
+          signal: AbortSignal.timeout(5000)
+        }),
+        fetch(`https://api.github.com/repos/${GITHUB_REPO}/commits/main`, {
+          headers: { 'User-Agent': 'ZERO-OS-Updater', Accept: 'application/vnd.github+json' },
+          signal: AbortSignal.timeout(5000)
+        })
+      ]);
+
+      if (releaseRes.ok) {
+        const rel = await releaseRes.json();
+        latestTag = rel.tag_name || latestTag;
+        latestVersion = latestTag.replace(/^v/i, '');
+        if (typeof rel.html_url === 'string' && rel.html_url.startsWith('https://')) {
+          releaseUrl = rel.html_url;
+        }
+        releaseNotes = typeof rel.body === 'string' ? rel.body.slice(0, 400) : '';
+        if (Array.isArray(rel.assets)) {
+          assets = rel.assets
+            .filter((a: any) => typeof a.browser_download_url === 'string' && a.browser_download_url.startsWith('https://'))
+            .map((a: any) => ({
+              name: String(a.name || ''),
+              size: Number(a.size || 0),
+              downloadUrl: String(a.browser_download_url)
+            }));
+        }
+      }
+
+      if (commitRes.ok) {
+        const commitData = await commitRes.json();
+        if (typeof commitData.sha === 'string') {
+          remoteCommit = commitData.sha.slice(0, 7);
+        }
+      }
+    } catch (err: any) {
+      checkError = err.message || 'Tidak dapat menghubungi GitHub Releases.';
+    }
+
+    const versionNewer = compareSemver(latestVersion, currentVersion) > 0;
+    const commitDifferent = Boolean(
+      remoteCommit &&
+      localCommit &&
+      remoteCommit !== 'unknown' &&
+      localCommit !== remoteCommit
+    );
+
+    let hasUpdate = versionNewer;
+    if (!hasUpdate && commitDifferent && fs.existsSync(path.join(__dirname, '.git'))) {
+      try {
+        await execAsync('git fetch origin main --quiet', { cwd: __dirname, timeout: 6000 });
+        const { stdout } = await execAsync('git rev-list --count HEAD..origin/main', { cwd: __dirname, timeout: 3000 });
+        hasUpdate = parseInt(stdout.trim(), 10) > 0;
+      } catch {
+        // Ignore fetch failure if offline
+      }
+    }
+
+    res.json({
+      currentVersion,
+      latestVersion,
+      latestTag,
+      hasUpdate,
+      localCommit,
+      remoteCommit,
+      releaseUrl,
+      releaseNotes,
+      assets,
+      checkError,
+      checkedAt: new Date().toISOString()
+    });
   });
-  app.use(vite.middlewares);
+
+  app.post('/api/system/update/apply', async (req, res) => {
+    try {
+      if (!fs.existsSync(path.join(__dirname, '.git'))) {
+        return res.status(400).json({
+          success: false,
+          error: `Direktori bukan repository Git lokal. Silakan unduh rilis terbaru dari https://github.com/${GITHUB_REPO}/releases`
+        });
+      }
+
+      const pullResult = await execAsync('git pull --ff-only origin main', { cwd: __dirname, timeout: 30000 });
+      const pullOutput = (pullResult.stdout || '') + (pullResult.stderr || '');
+
+      if (pullOutput.includes('Already up to date') || pullOutput.includes('Already up-to-date')) {
+        return res.json({
+          success: true,
+          updated: false,
+          currentVersion: readLocalPackageVersion(),
+          output: pullOutput.trim() || 'Already up to date.',
+          restartRecommended: false
+        });
+      }
+
+      const buildResult = await execAsync('npm install --no-audit --no-fund && npm run build', {
+        cwd: __dirname,
+        timeout: 120000
+      });
+
+      res.json({
+        success: true,
+        updated: true,
+        currentVersion: readLocalPackageVersion(),
+        output: `${pullOutput}\n${buildResult.stdout || ''}`.trim(),
+        restartRecommended: true
+      });
+    } catch (error: any) {
+      res.status(500).json({
+        success: false,
+        error: error.stderr || error.message || 'Gagal menerapkan pembaruan otomatis.'
+      });
+    }
+  });
+
+  // Serve built static assets in production, or mount Vite dev middleware in development
+  const distPath = path.join(__dirname, 'dist');
+  if (process.env.NODE_ENV === 'production' && fs.existsSync(path.join(distPath, 'index.html'))) {
+    app.use(express.static(distPath));
+    app.get('*', (_req, res) => {
+      res.sendFile(path.join(distPath, 'index.html'));
+    });
+  } else {
+    const vite = await createViteServer({
+      server: { middlewareMode: true },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  }
 
   const PORT = 3000;
   app.listen(PORT, '0.0.0.0', () => {

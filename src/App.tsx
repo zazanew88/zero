@@ -2,7 +2,8 @@ import React, { useState, useEffect, useRef } from 'react';
 import { 
   Terminal, Mic, MicOff, FolderTree, Cpu, Volume2, VolumeX, Shield, 
   Settings, Play, Send, RefreshCw, FileText, CheckCircle2, AlertTriangle, 
-  Lock, Unlock, Zap, Activity, HardDrive, Wifi, Sparkles, Code, Edit3, Save, Bot, CpuIcon
+  Lock, Unlock, Zap, Activity, HardDrive, Wifi, Sparkles, Code, Edit3, Save, Bot, CpuIcon,
+  Download, ExternalLink
 } from 'lucide-react';
 import { FloatingAvatar } from './components/FloatingAvatar';
 
@@ -80,12 +81,36 @@ export default function App() {
   });
   const [hasFreeLlmApiKey, setHasFreeLlmApiKey] = useState(false);
   const [detectingFreeLlm, setDetectingFreeLlm] = useState(false);
-  const [detectResult, setDetectResult] = useState<{ detectedUrl: string | null; models: string[]; source: string } | null>(null);
+  const [detectResult, setDetectResult] = useState<{
+    detectedUrl: string | null;
+    models: string[];
+    source: string;
+    envSaved?: boolean;
+    updatedEnvKeys?: string[];
+  } | null>(null);
   const [topModelCatalog, setTopModelCatalog] = useState<Record<string, { gemini: string; freellmapi: string; agent: string; label: string; rankReason: string }>>({});
   const [jobs, setJobs] = useState<JobInfo[]>([]);
   const [providerStatus, setProviderStatus] = useState<any>(null);
   const [testingProviders, setTestingProviders] = useState(false);
   const [savingProvider, setSavingProvider] = useState(false);
+
+  // Auto-Update & Release State
+  const [updateInfo, setUpdateInfo] = useState<{
+    currentVersion: string;
+    latestVersion: string;
+    latestTag: string;
+    hasUpdate: boolean;
+    localCommit: string;
+    remoteCommit: string;
+    releaseUrl: string;
+    releaseNotes?: string;
+    assets?: Array<{ name: string; size: number; downloadUrl: string }>;
+    checkError?: string | null;
+    checkedAt: string;
+  } | null>(null);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [applyingUpdate, setApplyingUpdate] = useState(false);
+  const [updateStatusMsg, setUpdateStatusMsg] = useState<string | null>(null);
 
   // File Workspace State
   const [files, setFiles] = useState<any[]>([]);
@@ -113,12 +138,18 @@ export default function App() {
     }
   });
 
-  // Fetch initial data
+  // Fetch initial data & periodic auto-update check
   useEffect(() => {
     fetchFiles();
     fetchSystemState();
     fetchProviderConfig();
     fetchJobs();
+    checkForUpdates(true);
+
+    const timer = setInterval(() => {
+      checkForUpdates(true);
+    }, 15 * 60 * 1000);
+    return () => clearInterval(timer);
   }, []);
 
   useEffect(() => {
@@ -294,6 +325,43 @@ export default function App() {
       setProviderStatus({ error: err.message });
     } finally {
       setTestingProviders(false);
+    }
+  };
+
+  const checkForUpdates = async (silent = false) => {
+    if (!silent) setCheckingUpdate(true);
+    try {
+      const res = await fetch('/api/system/update/check');
+      const data = await res.json();
+      setUpdateInfo(data);
+    } catch {
+      if (!silent) setUpdateStatusMsg('Gagal memeriksa pembaruan dari GitHub.');
+    } finally {
+      if (!silent) setCheckingUpdate(false);
+    }
+  };
+
+  const applyAutoUpdate = async () => {
+    setApplyingUpdate(true);
+    setUpdateStatusMsg(null);
+    try {
+      const res = await fetch('/api/system/update/apply', { method: 'POST' });
+      const data = await res.json();
+      if (data.success) {
+        setUpdateStatusMsg(
+          data.updated
+            ? `Berhasil update ke v${data.currentVersion}. Silakan restart aplikasi/server untuk memuat build terbaru.`
+            : 'ZERO OS sudah menggunakan versi terbaru.'
+        );
+        await checkForUpdates(true);
+        await fetchProviderConfig();
+      } else {
+        setUpdateStatusMsg(data.error || 'Gagal menerapkan pembaruan.');
+      }
+    } catch (err: any) {
+      setUpdateStatusMsg(err.message || 'Gagal menerapkan pembaruan.');
+    } finally {
+      setApplyingUpdate(false);
     }
   };
 
@@ -616,6 +684,16 @@ export default function App() {
 
           {/* Zone 3: Primary Action */}
           <div className="flex items-center gap-2 shrink-0">
+            {updateInfo?.hasUpdate && (
+              <button
+                onClick={() => setActiveTab('permissions')}
+                className="px-3 py-2 text-xs font-mono font-semibold rounded-xl border border-amber-500/50 bg-amber-500/15 text-amber-300 hover:bg-amber-500/25 transition-colors flex items-center gap-1.5 whitespace-nowrap animate-pulse"
+                title="Pembaruan ZERO OS tersedia di GitHub Releases"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>Update {updateInfo.latestTag}</span>
+              </button>
+            )}
             <button
               onClick={() => {
                 if (isSpeaking) stopSpeaking();
@@ -1219,10 +1297,17 @@ export default function App() {
 
               {detectResult && (
                 <div className="p-3.5 rounded-xl bg-slate-950/80 border border-slate-800 text-xs font-mono flex flex-wrap items-center justify-between gap-2">
-                  <div>
+                  <div className="flex flex-wrap items-center gap-2">
                     <span className="text-slate-400">Auto-Detect: </span>
                     {detectResult.detectedUrl ? (
-                      <span className="text-emerald-400 font-bold">{detectResult.source} ditemukan di {detectResult.detectedUrl}</span>
+                      <>
+                        <span className="text-emerald-400 font-bold">{detectResult.source} ditemukan di {detectResult.detectedUrl}</span>
+                        {detectResult.envSaved && (
+                          <span className="px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/40 text-emerald-300 text-[10px]">
+                            Tersimpan otomatis ke .env ({(detectResult.updatedEnvKeys || ['FREELLMAPI_BASE_URL', 'FREELLMAPI_MODEL']).join(', ')})
+                          </span>
+                        )}
+                      </>
                     ) : (
                       <span className="text-amber-400">Belum ditemukan server aktif di :3001 atau :31415 (pastikan FreeLLMAPI sedang berjalan).</span>
                     )}
@@ -1472,6 +1557,102 @@ export default function App() {
                   </div>
                 )}
               </div>
+            </div>
+
+            {/* Auto-Update & Release Status */}
+            <div className="rounded-2xl bg-slate-900/60 border border-slate-800 p-6 space-y-5">
+              <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-slate-800/80 pb-4">
+                <div className="flex items-center gap-3">
+                  <div className="p-2.5 rounded-xl bg-emerald-500/10 border border-emerald-500/30">
+                    <Download className="w-6 h-6 text-emerald-400" />
+                  </div>
+                  <div>
+                    <div className="flex items-center gap-2">
+                      <h3 className="text-lg font-bold text-white">Auto-Update & Release Status</h3>
+                      <span className={`text-[10px] font-mono px-2 py-0.5 rounded-full border ${
+                        updateInfo?.hasUpdate
+                          ? 'bg-amber-500/20 text-amber-300 border-amber-500/40'
+                          : 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'
+                      }`}>
+                        {updateInfo?.hasUpdate ? `UPDATE AVAILABLE (${updateInfo.latestTag})` : `UP TO DATE (v${updateInfo?.currentVersion || '1.1.0'})`}
+                      </span>
+                    </div>
+                    <p className="text-xs text-slate-400">
+                      Sinkronisasi otomatis dengan rilis GitHub <code className="text-cyan-400">zazanew88/zero</code> (Web bundle + Windows Tauri <code>.exe</code>).
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    onClick={() => checkForUpdates(false)}
+                    disabled={checkingUpdate}
+                    className="px-4 py-2 bg-slate-800 hover:bg-slate-700 text-xs font-mono font-medium rounded-xl border border-slate-700 text-slate-200 transition-colors flex items-center gap-2"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 text-cyan-400 ${checkingUpdate ? 'animate-spin' : ''}`} />
+                    {checkingUpdate ? 'Checking...' : 'Check Updates'}
+                  </button>
+                  <button
+                    onClick={applyAutoUpdate}
+                    disabled={applyingUpdate}
+                    className="px-4 py-2 bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-mono font-semibold rounded-xl transition-colors flex items-center gap-2"
+                  >
+                    <Download className={`w-3.5 h-3.5 ${applyingUpdate ? 'animate-bounce' : ''}`} />
+                    {applyingUpdate ? 'Updating & Building...' : 'Update Now'}
+                  </button>
+                  <a
+                    href={updateInfo?.releaseUrl || 'https://github.com/zazanew88/zero/releases'}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="px-3.5 py-2 bg-slate-950 hover:bg-slate-800 text-xs font-mono rounded-xl border border-slate-700 text-cyan-300 transition-colors flex items-center gap-1.5"
+                  >
+                    <span>GitHub Releases</span>
+                    <ExternalLink className="w-3.5 h-3.5" />
+                  </a>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs font-mono">
+                <div className="p-3.5 rounded-xl bg-slate-950/80 border border-slate-800 flex items-center justify-between">
+                  <span className="text-slate-400">Versi Terpasang:</span>
+                  <span className="text-white font-bold">v{updateInfo?.currentVersion || '1.1.0'} ({updateInfo?.localCommit || 'local'})</span>
+                </div>
+                <div className="p-3.5 rounded-xl bg-slate-950/80 border border-slate-800 flex items-center justify-between">
+                  <span className="text-slate-400">Rilis Terbaru Repo:</span>
+                  <span className="text-cyan-400 font-bold">{updateInfo?.latestTag || 'v1.1.0'} ({updateInfo?.remoteCommit || 'main'})</span>
+                </div>
+                <div className="p-3.5 rounded-xl bg-slate-950/80 border border-slate-800 flex items-center justify-between">
+                  <span className="text-slate-400">Terakhir Dicek:</span>
+                  <span className="text-slate-300">{updateInfo?.checkedAt ? new Date(updateInfo.checkedAt).toLocaleTimeString() : 'Baru saja'}</span>
+                </div>
+              </div>
+
+              {updateStatusMsg && (
+                <div className="p-3 rounded-xl bg-cyan-950/40 border border-cyan-500/40 text-xs font-mono text-cyan-200">
+                  {updateStatusMsg}
+                </div>
+              )}
+
+              {updateInfo?.assets && updateInfo.assets.length > 0 && (
+                <div className="space-y-2">
+                  <div className="text-xs font-mono text-slate-400">Artifak Rilis Tersedia ({updateInfo.latestTag}):</div>
+                  <div className="flex flex-wrap gap-2">
+                    {updateInfo.assets.map((asset) => (
+                      <a
+                        key={asset.name}
+                        href={asset.downloadUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="px-3 py-1.5 rounded-lg bg-slate-950 border border-slate-800 hover:border-cyan-500/50 text-xs font-mono text-cyan-300 flex items-center gap-2 transition-colors"
+                      >
+                        <Download className="w-3 h-3" />
+                        <span>{asset.name}</span>
+                        <span className="text-slate-500">({(asset.size / 1024 / 1024).toFixed(2)} MB)</span>
+                      </a>
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
           </div>
         )}

@@ -1,6 +1,6 @@
 [package]
 name = "zero"
-version = "1.0.0"
+version = "1.1.0"
 description = "ZERO OS - Personal Laptop Assistant"
 authors = ["ZERO"]
 edition = "2021"
