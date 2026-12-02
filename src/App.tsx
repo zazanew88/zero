@@ -8,6 +8,7 @@ import { FloatingAvatar } from './components/FloatingAvatar';
 
 export default function App() {
   const [activeTab, setActiveTab] = useState<'command' | 'hermes' | 'deepai' | 'files' | 'terminal' | 'system' | 'permissions'>('command');
+  const [isOverlayOnly, setIsOverlayOnly] = useState(false);
   
   // AI Chat & Voice State (Jarvis)
   const [messages, setMessages] = useState<Array<{ role: 'user' | 'assistant'; text: string; time: string }>>([
@@ -305,91 +306,115 @@ export default function App() {
   };
 
   return (
-    <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col font-sans selection:bg-cyan-500 selection:text-slate-950">
-      {/* Top Bar Contract */}
-      <header className="flex items-center justify-between gap-6 px-6 py-3.5 border-b border-slate-800/80 bg-slate-900/60 backdrop-blur-md sticky top-0 z-50">
-        {/* Zone 1: Brand */}
-        <div className="flex items-center gap-3 shrink-0">
-          <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-cyan-500 to-blue-600 flex items-center justify-center shadow-lg shadow-cyan-500/20 border border-cyan-400/30 overflow-hidden">
-            <img src="/assets/aistudio/zero-greeting_ef4c8ccc.jpg" alt="ZERO" className="w-full h-full object-cover" />
-          </div>
-          <div>
-            <h1 className="text-base font-bold tracking-tight text-white whitespace-nowrap">ZERO OS</h1>
-            <p className="text-[11px] text-cyan-400 font-mono tracking-wider">ZERO + HERMES + DEEPAI</p>
-          </div>
-        </div>
+    <div className={`min-h-screen text-slate-100 flex flex-col font-sans selection:bg-cyan-500 selection:text-slate-950 transition-colors duration-300 ${isOverlayOnly ? 'bg-transparent pointer-events-none' : 'bg-slate-950'}`}>
+      {/* Quick Return to Workspace Button in Overlay Mode */}
+      {isOverlayOnly && (
+        <button
+          onClick={() => setIsOverlayOnly(false)}
+          className="fixed top-4 right-4 z-40 pointer-events-auto px-3.5 py-1.5 rounded-xl bg-slate-900/90 hover:bg-slate-800 text-xs text-cyan-400 border border-slate-700/80 shadow-xl backdrop-blur-md flex items-center gap-1.5 transition-all hover:scale-105"
+        >
+          <Sparkles className="w-3.5 h-3.5 text-cyan-400" />
+          <span>Buka Workspace</span>
+        </button>
+      )}
 
-        {/* Zone 2: Navigation Links */}
-        <nav className="hidden xl:flex items-center gap-1 bg-slate-950/60 p-1 rounded-xl border border-slate-800 overflow-x-auto">
-          <button 
-            onClick={() => setActiveTab('command')}
-            className={`px-3.5 py-1.5 text-xs font-medium rounded-lg transition-all whitespace-nowrap shrink-0 flex items-center gap-1.5 ${activeTab === 'command' ? 'bg-cyan-500 text-slate-950 shadow-md font-semibold' : 'text-slate-400 hover:text-white hover:bg-slate-800/50'}`}
-          >
-            <Mic className="w-3.5 h-3.5" /> Command Center
-          </button>
-          <button 
-            onClick={() => setActiveTab('hermes')}
-            className={`px-3.5 py-1.5 text-xs font-medium rounded-lg transition-all whitespace-nowrap shrink-0 flex items-center gap-1.5 ${activeTab === 'hermes' ? 'bg-purple-500 text-slate-950 shadow-md font-semibold' : 'text-slate-400 hover:text-white hover:bg-slate-800/50'}`}
-          >
-            <Bot className="w-3.5 h-3.5" /> Hermes Agent
-          </button>
-          <button 
-            onClick={() => setActiveTab('deepai')}
-            className={`px-3.5 py-1.5 text-xs font-medium rounded-lg transition-all whitespace-nowrap shrink-0 flex items-center gap-1.5 ${activeTab === 'deepai' ? 'bg-emerald-500 text-slate-950 shadow-md font-semibold' : 'text-slate-400 hover:text-white hover:bg-slate-800/50'}`}
-          >
-            <Code className="w-3.5 h-3.5" /> DeepAI Code
-          </button>
-          <button 
-            onClick={() => setActiveTab('files')}
-            className={`px-3.5 py-1.5 text-xs font-medium rounded-lg transition-all whitespace-nowrap shrink-0 flex items-center gap-1.5 ${activeTab === 'files' ? 'bg-cyan-500 text-slate-950 shadow-md font-semibold' : 'text-slate-400 hover:text-white hover:bg-slate-800/50'}`}
-          >
-            <FolderTree className="w-3.5 h-3.5" /> Files
-          </button>
-          <button 
-            onClick={() => setActiveTab('terminal')}
-            className={`px-3.5 py-1.5 text-xs font-medium rounded-lg transition-all whitespace-nowrap shrink-0 flex items-center gap-1.5 ${activeTab === 'terminal' ? 'bg-cyan-500 text-slate-950 shadow-md font-semibold' : 'text-slate-400 hover:text-white hover:bg-slate-800/50'}`}
-          >
-            <Terminal className="w-3.5 h-3.5" /> Terminal
-          </button>
-          <button 
-            onClick={() => setActiveTab('system')}
-            className={`px-3.5 py-1.5 text-xs font-medium rounded-lg transition-all whitespace-nowrap shrink-0 flex items-center gap-1.5 ${activeTab === 'system' ? 'bg-cyan-500 text-slate-950 shadow-md font-semibold' : 'text-slate-400 hover:text-white hover:bg-slate-800/50'}`}
-          >
-            <Cpu className="w-3.5 h-3.5" /> System
-          </button>
-          <button 
-            onClick={() => setActiveTab('permissions')}
-            className={`px-3.5 py-1.5 text-xs font-medium rounded-lg transition-all whitespace-nowrap shrink-0 flex items-center gap-1.5 ${activeTab === 'permissions' ? 'bg-cyan-500 text-slate-950 shadow-md font-semibold' : 'text-slate-400 hover:text-white hover:bg-slate-800/50'}`}
-          >
-            <Shield className="w-3.5 h-3.5" /> Permissions
-          </button>
-        </nav>
+      {/* Top Bar Contract (Hidden in pure transparent overlay mode) */}
+      {!isOverlayOnly && (
+        <header className="flex items-center justify-between gap-6 px-6 py-3.5 border-b border-slate-800/80 bg-slate-900/60 backdrop-blur-md sticky top-0 z-50">
+          {/* Zone 1: Brand */}
+          <div className="flex items-center gap-3 shrink-0">
+            <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-cyan-500 to-blue-600 flex items-center justify-center shadow-lg shadow-cyan-500/20 border border-cyan-400/30 overflow-hidden">
+              <img src="/assets/aistudio/zero-greeting_ef4c8ccc.png" alt="ZERO" className="w-full h-full object-contain" />
+            </div>
+            <div>
+              <h1 className="text-base font-bold tracking-tight text-white whitespace-nowrap">ZERO OS</h1>
+              <p className="text-[11px] text-cyan-400 font-mono tracking-wider">ZERO + HERMES + DEEPAI</p>
+            </div>
+          </div>
 
-        {/* Zone 3: Primary Action */}
-        <div className="flex items-center gap-3 shrink-0">
-          <button 
-            onClick={toggleListening}
-            className={`px-4 py-2 text-xs font-medium rounded-xl transition-all flex items-center gap-2 shadow-lg whitespace-nowrap shrink-0 ${isListening ? 'bg-red-500 text-white animate-pulse shadow-red-500/30' : 'bg-cyan-500 text-slate-950 hover:bg-cyan-400 shadow-cyan-500/20 font-semibold'}`}
-          >
-            {isListening ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
-            {isListening ? 'Listening...' : 'Voice Wake'}
-          </button>
-        </div>
-      </header>
+          {/* Zone 2: Navigation Links */}
+          <nav className="hidden xl:flex items-center gap-1 bg-slate-950/60 p-1 rounded-xl border border-slate-800 overflow-x-auto">
+            <button 
+              onClick={() => setActiveTab('command')}
+              className={`px-3.5 py-1.5 text-xs font-medium rounded-lg transition-all whitespace-nowrap shrink-0 flex items-center gap-1.5 ${activeTab === 'command' ? 'bg-cyan-500 text-slate-950 shadow-md font-semibold' : 'text-slate-400 hover:text-white hover:bg-slate-800/50'}`}
+            >
+              <Mic className="w-3.5 h-3.5" /> Command Center
+            </button>
+            <button 
+              onClick={() => setActiveTab('hermes')}
+              className={`px-3.5 py-1.5 text-xs font-medium rounded-lg transition-all whitespace-nowrap shrink-0 flex items-center gap-1.5 ${activeTab === 'hermes' ? 'bg-purple-500 text-slate-950 shadow-md font-semibold' : 'text-slate-400 hover:text-white hover:bg-slate-800/50'}`}
+            >
+              <Bot className="w-3.5 h-3.5" /> Hermes Agent
+            </button>
+            <button 
+              onClick={() => setActiveTab('deepai')}
+              className={`px-3.5 py-1.5 text-xs font-medium rounded-lg transition-all whitespace-nowrap shrink-0 flex items-center gap-1.5 ${activeTab === 'deepai' ? 'bg-emerald-500 text-slate-950 shadow-md font-semibold' : 'text-slate-400 hover:text-white hover:bg-slate-800/50'}`}
+            >
+              <Code className="w-3.5 h-3.5" /> DeepAI Code
+            </button>
+            <button 
+              onClick={() => setActiveTab('files')}
+              className={`px-3.5 py-1.5 text-xs font-medium rounded-lg transition-all whitespace-nowrap shrink-0 flex items-center gap-1.5 ${activeTab === 'files' ? 'bg-cyan-500 text-slate-950 shadow-md font-semibold' : 'text-slate-400 hover:text-white hover:bg-slate-800/50'}`}
+            >
+              <FolderTree className="w-3.5 h-3.5" /> Files
+            </button>
+            <button 
+              onClick={() => setActiveTab('terminal')}
+              className={`px-3.5 py-1.5 text-xs font-medium rounded-lg transition-all whitespace-nowrap shrink-0 flex items-center gap-1.5 ${activeTab === 'terminal' ? 'bg-cyan-500 text-slate-950 shadow-md font-semibold' : 'text-slate-400 hover:text-white hover:bg-slate-800/50'}`}
+            >
+              <Terminal className="w-3.5 h-3.5" /> Terminal
+            </button>
+            <button 
+              onClick={() => setActiveTab('system')}
+              className={`px-3.5 py-1.5 text-xs font-medium rounded-lg transition-all whitespace-nowrap shrink-0 flex items-center gap-1.5 ${activeTab === 'system' ? 'bg-cyan-500 text-slate-950 shadow-md font-semibold' : 'text-slate-400 hover:text-white hover:bg-slate-800/50'}`}
+            >
+              <Cpu className="w-3.5 h-3.5" /> System
+            </button>
+            <button 
+              onClick={() => setActiveTab('permissions')}
+              className={`px-3.5 py-1.5 text-xs font-medium rounded-lg transition-all whitespace-nowrap shrink-0 flex items-center gap-1.5 ${activeTab === 'permissions' ? 'bg-cyan-500 text-slate-950 shadow-md font-semibold' : 'text-slate-400 hover:text-white hover:bg-slate-800/50'}`}
+            >
+              <Shield className="w-3.5 h-3.5" /> Permissions
+            </button>
+          </nav>
+
+          {/* Zone 3: Primary Action */}
+          <div className="flex items-center gap-2 shrink-0">
+            <button 
+              onClick={() => setIsOverlayOnly(true)}
+              className="px-3 py-2 text-xs font-medium rounded-xl border border-cyan-500/40 text-cyan-300 hover:bg-cyan-500/10 transition-colors flex items-center gap-1.5 whitespace-nowrap"
+              title="Aktifkan Mode Overlay Desktop"
+            >
+              <Sparkles className="w-3.5 h-3.5 text-cyan-400" />
+              <span>Overlay Mode</span>
+            </button>
+            <button 
+              onClick={toggleListening}
+              className={`px-4 py-2 text-xs font-medium rounded-xl transition-all flex items-center gap-2 shadow-lg whitespace-nowrap shrink-0 ${isListening ? 'bg-red-500 text-white animate-pulse shadow-red-500/30' : 'bg-cyan-500 text-slate-950 hover:bg-cyan-400 shadow-cyan-500/20 font-semibold'}`}
+            >
+              {isListening ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
+              {isListening ? 'Listening...' : 'Voice Wake'}
+            </button>
+          </div>
+        </header>
+      )}
 
       {/* Mobile Nav Bar */}
-      <div className="xl:hidden flex overflow-x-auto gap-2 p-3 bg-slate-900 border-b border-slate-800 shrink-0">
-        <button onClick={() => setActiveTab('command')} className={`px-3 py-1.5 text-xs rounded-lg whitespace-nowrap ${activeTab === 'command' ? 'bg-cyan-500 text-slate-950 font-semibold' : 'bg-slate-800 text-slate-300'}`}>Command</button>
-        <button onClick={() => setActiveTab('hermes')} className={`px-3 py-1.5 text-xs rounded-lg whitespace-nowrap ${activeTab === 'hermes' ? 'bg-purple-500 text-slate-950 font-semibold' : 'bg-slate-800 text-slate-300'}`}>Hermes Agent</button>
-        <button onClick={() => setActiveTab('deepai')} className={`px-3 py-1.5 text-xs rounded-lg whitespace-nowrap ${activeTab === 'deepai' ? 'bg-emerald-500 text-slate-950 font-semibold' : 'bg-slate-800 text-slate-300'}`}>DeepAI Code</button>
-        <button onClick={() => setActiveTab('files')} className={`px-3 py-1.5 text-xs rounded-lg whitespace-nowrap ${activeTab === 'files' ? 'bg-cyan-500 text-slate-950 font-semibold' : 'bg-slate-800 text-slate-300'}`}>Files</button>
-        <button onClick={() => setActiveTab('terminal')} className={`px-3 py-1.5 text-xs rounded-lg whitespace-nowrap ${activeTab === 'terminal' ? 'bg-cyan-500 text-slate-950 font-semibold' : 'bg-slate-800 text-slate-300'}`}>Terminal</button>
-        <button onClick={() => setActiveTab('system')} className={`px-3 py-1.5 text-xs rounded-lg whitespace-nowrap ${activeTab === 'system' ? 'bg-cyan-500 text-slate-950 font-semibold' : 'bg-slate-800 text-slate-300'}`}>System</button>
-        <button onClick={() => setActiveTab('permissions')} className={`px-3 py-1.5 text-xs rounded-lg whitespace-nowrap ${activeTab === 'permissions' ? 'bg-cyan-500 text-slate-950 font-semibold' : 'bg-slate-800 text-slate-300'}`}>Permissions</button>
-      </div>
+      {!isOverlayOnly && (
+        <div className="xl:hidden flex overflow-x-auto gap-2 p-3 bg-slate-900 border-b border-slate-800 shrink-0">
+          <button onClick={() => setActiveTab('command')} className={`px-3 py-1.5 text-xs rounded-lg whitespace-nowrap ${activeTab === 'command' ? 'bg-cyan-500 text-slate-950 font-semibold' : 'bg-slate-800 text-slate-300'}`}>Command</button>
+          <button onClick={() => setActiveTab('hermes')} className={`px-3 py-1.5 text-xs rounded-lg whitespace-nowrap ${activeTab === 'hermes' ? 'bg-purple-500 text-slate-950 font-semibold' : 'bg-slate-800 text-slate-300'}`}>Hermes Agent</button>
+          <button onClick={() => setActiveTab('deepai')} className={`px-3 py-1.5 text-xs rounded-lg whitespace-nowrap ${activeTab === 'deepai' ? 'bg-emerald-500 text-slate-950 font-semibold' : 'bg-slate-800 text-slate-300'}`}>DeepAI Code</button>
+          <button onClick={() => setActiveTab('files')} className={`px-3 py-1.5 text-xs rounded-lg whitespace-nowrap ${activeTab === 'files' ? 'bg-cyan-500 text-slate-950 font-semibold' : 'bg-slate-800 text-slate-300'}`}>Files</button>
+          <button onClick={() => setActiveTab('terminal')} className={`px-3 py-1.5 text-xs rounded-lg whitespace-nowrap ${activeTab === 'terminal' ? 'bg-cyan-500 text-slate-950 font-semibold' : 'bg-slate-800 text-slate-300'}`}>Terminal</button>
+          <button onClick={() => setActiveTab('system')} className={`px-3 py-1.5 text-xs rounded-lg whitespace-nowrap ${activeTab === 'system' ? 'bg-cyan-500 text-slate-950 font-semibold' : 'bg-slate-800 text-slate-300'}`}>System</button>
+          <button onClick={() => setActiveTab('permissions')} className={`px-3 py-1.5 text-xs rounded-lg whitespace-nowrap ${activeTab === 'permissions' ? 'bg-cyan-500 text-slate-950 font-semibold' : 'bg-slate-800 text-slate-300'}`}>Permissions</button>
+        </div>
+      )}
 
       {/* Main Viewport Content */}
-      <main className="flex-1 flex flex-col p-4 md:p-6 max-w-7xl mx-auto w-full">
+      {!isOverlayOnly && (
+        <main className="flex-1 flex flex-col p-4 md:p-6 max-w-7xl mx-auto w-full">
         
         {/* TAB 1: COMMAND CENTER */}
         {activeTab === 'command' && (
@@ -854,7 +879,8 @@ export default function App() {
           </div>
         )}
 
-      </main>
+        </main>
+      )}
 
       {/* Floating Interactive Avatar Widget */}
       <FloatingAvatar 
@@ -862,8 +888,13 @@ export default function App() {
         isListening={isListening}
         isThinking={isThinking}
         isSpeaking={isThinking}
-        onOpenChat={() => setActiveTab(activeTab === 'hermes' ? 'hermes' : activeTab === 'deepai' ? 'deepai' : 'command')}
+        onOpenChat={() => {
+          setIsOverlayOnly(false);
+          setActiveTab(activeTab === 'hermes' ? 'hermes' : activeTab === 'deepai' ? 'deepai' : 'command');
+        }}
         onAvatarInteract={() => {}}
+        onToggleOverlayOnly={setIsOverlayOnly}
+        isOverlayOnly={isOverlayOnly}
       />
     </div>
   );
