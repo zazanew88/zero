@@ -1,8 +1,9 @@
 import fs from 'fs';
 import path from 'path';
-import { execSync } from 'child_process';
+import { execFileSync } from 'child_process';
 
 const assetsDir = path.resolve('public/assets/aistudio');
+const imageMagickBin = process.platform === 'win32' ? 'magick' : 'convert';
 
 if (!fs.existsSync(assetsDir)) {
   console.error(`Directory not found: ${assetsDir}`);
@@ -20,15 +21,20 @@ for (const file of files) {
 
   console.log(`Converting ${file} -> ${baseName}.png with outside-in floodfill transparency...`);
   try {
-    // 1. Add 1px white border around image to ensure floodfill connects all 4 outer edges
-    // 2. Fuzz 14% to capture anti-aliased white/off-white background
-    // 3. Floodfill transparent from (0,0)
-    // 4. Shave off the 1px temporary border
-    const cmd = `convert "${inputPath}" -bordercolor white -border 1x1 -fuzz 14% -fill none -floodfill +0+0 white -shave 1x1 "${outputPath}"`;
-    execSync(cmd, { stdio: 'inherit' });
+    const args = [
+      inputPath,
+      '-bordercolor', 'white',
+      '-border', '1x1',
+      '-fuzz', '14%',
+      '-fill', 'none',
+      '-floodfill', '+0+0', 'white',
+      '-shave', '1x1',
+      outputPath
+    ];
+    execFileSync(imageMagickBin, args, { stdio: 'inherit' });
     console.log(`✓ Generated ${baseName}.png`);
   } catch (err) {
-    console.error(`Failed to convert ${file}:`, err);
+    console.error(`Failed to convert ${file} (pastikan ImageMagick terpasang):`, err);
   }
 }
 

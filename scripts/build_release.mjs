@@ -11,6 +11,7 @@ const releaseDir = path.join(root, 'release');
 fs.mkdirSync(releaseDir, { recursive: true });
 
 const archiveName = `zero-os-v${version}-bundle.tar.gz`;
+const relativeArchivePath = `release/${archiveName}`;
 const archivePath = path.join(releaseDir, archiveName);
 
 const includeItems = [
@@ -25,7 +26,7 @@ const includeItems = [
   'vite.config.ts'
 ].filter((item) => fs.existsSync(path.join(root, item)));
 
-execSync(`tar -czf "${archivePath}" ${includeItems.map((i) => `"${i}"`).join(' ')}`, {
+execSync(`tar -czf "${relativeArchivePath}" ${includeItems.map((i) => `"${i}"`).join(' ')}`, {
   cwd: root,
   stdio: 'inherit'
 });

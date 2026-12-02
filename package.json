@@ -7,9 +7,9 @@
     "dev": "tsx server.ts",
     "build": "vite build",
     "build:release": "vite build && node scripts/build_release.mjs",
-    "start": "NODE_ENV=production tsx server.ts",
+    "start": "node scripts/start_prod.mjs",
     "preview": "vite preview",
-    "clean": "rm -rf dist server.js release",
+    "clean": "node scripts/clean.mjs",
     "convert-assets": "node scripts/convert_assets.mjs",
     "tauri": "tauri",
     "lint": "tsc --noEmit"
@@ -34,7 +34,7 @@
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",
     "autoprefixer": "^10.4.21",
-    "esbuild": "^0.25.0",
+    "esbuild": "^0.28.0",
     "tailwindcss": "^4.3.3",
     "tsx": "^4.21.0",
     "typescript": "^7.0.2"

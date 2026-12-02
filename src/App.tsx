@@ -1074,7 +1074,7 @@ export default function App() {
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
               {[
                 { label: 'Run Python Automation', cmd: 'python3 hello_jarvis.py' },
-                { label: 'List Workspace Directory', cmd: 'ls -la' },
+                { label: 'List Workspace Directory', cmd: 'node -e "require(\'fs\').readdirSync(\'.\').forEach(f=>console.log(f))"' },
                 { label: 'Check System Node Version', cmd: 'node -v' }
               ].map((preset, idx) => (
                 <button
