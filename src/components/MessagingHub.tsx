@@ -58,6 +58,17 @@ interface HermesBridgeStatusPayload {
     };
     hookInstalled: boolean;
     pluginInstalled: boolean;
+    watcherState?: {
+      active: boolean;
+      source: string;
+      updatedAt: string;
+      lastEvent: string;
+      activeLogFile?: string | null;
+      whatsappStatus?: string | null;
+      telegramStatus?: string | null;
+      gatewayStatus?: string | null;
+      lastError?: string | null;
+    };
   };
   daemonOnline: boolean;
   daemonStatusText: string;
@@ -128,27 +139,75 @@ interface MessagingHubProps {
   onJobsUpdated?: () => void;
 }
 
+const HUB_STORAGE_KEYS = {
+  ACTIVE_TAB: 'zero_hub_active_tab',
+  SELECTED_TG: 'zero_hub_selected_tg_session',
+  SELECTED_WA: 'zero_hub_selected_wa_session',
+  CHANNEL_FILTER: 'zero_hub_channel_filter',
+  SESSION_FILTER: 'zero_hub_session_filter',
+  COMPOSE_CHANNEL: 'zero_hub_compose_channel',
+  COMPOSE_SESSION_ID: 'zero_hub_compose_session_id',
+} as const;
+
+function safeStorageGet<T extends string>(key: string, fallback: T, validator?: (v: string) => boolean): T {
+  if (typeof window === 'undefined') return fallback;
+  try {
+    const val = localStorage.getItem(key);
+    if (val && (!validator || validator(val))) {
+      return val as T;
+    }
+  } catch {}
+  return fallback;
+}
+
+function safeStorageSet(key: string, value: string): void {
+  if (typeof window === 'undefined') return;
+  try {
+    localStorage.setItem(key, value);
+  } catch {}
+}
+
 export const MessagingHub: React.FC<MessagingHubProps> = ({ onJobsUpdated }) => {
   const [statusData, setStatusData] = useState<ChannelsStatusPayload | null>(null);
   const [loading, setLoading] = useState(true);
-  const [channelFilter, setChannelFilter] = useState<'all' | RecordChannel>('all');
-  const [sessionFilter, setSessionFilter] = useState<string>('all');
+  const [channelFilter, setChannelFilter] = useState<'all' | RecordChannel>(() =>
+    safeStorageGet(HUB_STORAGE_KEYS.CHANNEL_FILTER, 'all', (v) =>
+      ['all', 'telegram', 'whatsapp', 'hermes'].includes(v)
+    )
+  );
+  const [sessionFilter, setSessionFilter] = useState<string>(() =>
+    safeStorageGet(HUB_STORAGE_KEYS.SESSION_FILTER, 'all')
+  );
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedThreadKey, setSelectedThreadKey] = useState<string | null>(null);
-  const [activeConfigTab, setActiveConfigTab] = useState<ConfigTab>('telegram');
+  const [activeConfigTab, setActiveConfigTab] = useState<ConfigTab>(() =>
+    safeStorageGet(HUB_STORAGE_KEYS.ACTIVE_TAB, 'telegram', (v) =>
+      ['telegram', 'whatsapp', 'hermes'].includes(v)
+    )
+  );
 
-  // Selected session IDs for config inspector
-  const [selectedTgSessionId, setSelectedTgSessionId] = useState<string>('tg-default');
-  const [selectedWaSessionId, setSelectedWaSessionId] = useState<string>('wa-default');
+  // Selected session IDs for config inspector (persisted safely in localStorage)
+  const [selectedTgSessionId, setSelectedTgSessionId] = useState<string>(() =>
+    safeStorageGet(HUB_STORAGE_KEYS.SELECTED_TG, 'tg-default')
+  );
+  const [selectedWaSessionId, setSelectedWaSessionId] = useState<string>(() =>
+    safeStorageGet(HUB_STORAGE_KEYS.SELECTED_WA, 'wa-default')
+  );
 
   // New Session Inline Form State
   const [showNewSessionForm, setShowNewSessionForm] = useState(false);
   const [newSessionLabel, setNewSessionLabel] = useState('');
   const [creatingSession, setCreatingSession] = useState(false);
 
-  // Composer State
-  const [composeChannel, setComposeChannel] = useState<ChannelKind>('telegram');
-  const [composeSessionId, setComposeSessionId] = useState<string>('');
+  // Composer State (persisted safely in localStorage)
+  const [composeChannel, setComposeChannel] = useState<ChannelKind>(() =>
+    safeStorageGet(HUB_STORAGE_KEYS.COMPOSE_CHANNEL, 'telegram', (v) =>
+      ['telegram', 'whatsapp'].includes(v)
+    )
+  );
+  const [composeSessionId, setComposeSessionId] = useState<string>(() =>
+    safeStorageGet(HUB_STORAGE_KEYS.COMPOSE_SESSION_ID, '')
+  );
   const [composeTarget, setComposeTarget] = useState('');
   const [composeText, setComposeText] = useState('');
   const [composeWithAi, setComposeWithAi] = useState(true);
@@ -245,20 +304,74 @@ export const MessagingHub: React.FC<MessagingHubProps> = ({ onJobsUpdated }) => 
     const tList = data.sessions?.telegram || [];
     const wList = data.sessions?.whatsapp || [];
 
-    const nextTg = tList.find((s) => s.id === selectedTgSessionId) || tList[0] || null;
-    const nextWa = wList.find((s) => s.id === selectedWaSessionId) || wList[0] || null;
-
-    if (nextTg && nextTg.id !== selectedTgSessionId) {
+    // Fallback if stored/current selected session was deleted or does not exist
+    let nextTg = tList.find((s) => s.id === selectedTgSessionId) || null;
+    if (!nextTg && tList.length > 0) {
+      nextTg = tList[0];
       setSelectedTgSessionId(nextTg.id);
+      safeStorageSet(HUB_STORAGE_KEYS.SELECTED_TG, nextTg.id);
+    } else if (nextTg && nextTg.id !== selectedTgSessionId) {
+      setSelectedTgSessionId(nextTg.id);
+      safeStorageSet(HUB_STORAGE_KEYS.SELECTED_TG, nextTg.id);
     }
-    if (nextWa && nextWa.id !== selectedWaSessionId) {
+
+    let nextWa = wList.find((s) => s.id === selectedWaSessionId) || null;
+    if (!nextWa && wList.length > 0) {
+      nextWa = wList[0];
       setSelectedWaSessionId(nextWa.id);
+      safeStorageSet(HUB_STORAGE_KEYS.SELECTED_WA, nextWa.id);
+    } else if (nextWa && nextWa.id !== selectedWaSessionId) {
+      setSelectedWaSessionId(nextWa.id);
+      safeStorageSet(HUB_STORAGE_KEYS.SELECTED_WA, nextWa.id);
+    }
+
+    // Fallback if session filter points to a removed session
+    if (sessionFilter !== 'all') {
+      const validSessionIds = new Set([
+        ...tList.map((s) => s.id),
+        ...wList.map((s) => s.id),
+        'hermes-bridge'
+      ]);
+      if (!validSessionIds.has(sessionFilter)) {
+        setSessionFilter('all');
+        safeStorageSet(HUB_STORAGE_KEYS.SESSION_FILTER, 'all');
+      }
     }
 
     if (syncForms) {
       syncTelegramForm(nextTg);
       syncWhatsAppForm(nextWa);
     }
+  };
+
+  const switchConfigTab = (tab: ConfigTab) => {
+    setActiveConfigTab(tab);
+    safeStorageSet(HUB_STORAGE_KEYS.ACTIVE_TAB, tab);
+    setShowNewSessionForm(false);
+  };
+
+  const switchChannelFilter = (filter: 'all' | RecordChannel) => {
+    setChannelFilter(filter);
+    safeStorageSet(HUB_STORAGE_KEYS.CHANNEL_FILTER, filter);
+    setSessionFilter('all');
+    safeStorageSet(HUB_STORAGE_KEYS.SESSION_FILTER, 'all');
+    setSelectedThreadKey(null);
+  };
+
+  const switchSessionFilter = (filter: string) => {
+    setSessionFilter(filter);
+    safeStorageSet(HUB_STORAGE_KEYS.SESSION_FILTER, filter);
+    setSelectedThreadKey(null);
+  };
+
+  const switchComposeChannel = (ch: ChannelKind) => {
+    setComposeChannel(ch);
+    safeStorageSet(HUB_STORAGE_KEYS.COMPOSE_CHANNEL, ch);
+  };
+
+  const switchComposeSession = (sid: string) => {
+    setComposeSessionId(sid);
+    safeStorageSet(HUB_STORAGE_KEYS.COMPOSE_SESSION_ID, sid);
   };
 
   const syncHermesForm = (data: HermesBridgeStatusPayload) => {
@@ -912,10 +1025,7 @@ export const MessagingHub: React.FC<MessagingHubProps> = ({ onJobsUpdated }) => 
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 shrink-0">
           <button
             type="button"
-            onClick={() => {
-              setActiveConfigTab('telegram');
-              setShowNewSessionForm(false);
-            }}
+            onClick={() => switchConfigTab('telegram')}
             className={`text-left px-4 py-3 rounded-xl border transition-colors ${
               activeConfigTab === 'telegram'
                 ? 'bg-slate-950 border-sky-500/60'
@@ -935,10 +1045,7 @@ export const MessagingHub: React.FC<MessagingHubProps> = ({ onJobsUpdated }) => 
 
           <button
             type="button"
-            onClick={() => {
-              setActiveConfigTab('whatsapp');
-              setShowNewSessionForm(false);
-            }}
+            onClick={() => switchConfigTab('whatsapp')}
             className={`text-left px-4 py-3 rounded-xl border transition-colors ${
               activeConfigTab === 'whatsapp'
                 ? 'bg-slate-950 border-emerald-500/60'
@@ -958,10 +1065,7 @@ export const MessagingHub: React.FC<MessagingHubProps> = ({ onJobsUpdated }) => 
 
           <button
             type="button"
-            onClick={() => {
-              setActiveConfigTab('hermes');
-              setShowNewSessionForm(false);
-            }}
+            onClick={() => switchConfigTab('hermes')}
             className={`text-left px-4 py-3 rounded-xl border transition-colors ${
               activeConfigTab === 'hermes'
                 ? 'bg-slate-950 border-violet-500/60'
@@ -1037,11 +1141,7 @@ export const MessagingHub: React.FC<MessagingHubProps> = ({ onJobsUpdated }) => 
                 <button
                   key={item.id}
                   type="button"
-                  onClick={() => {
-                    setChannelFilter(item.id as any);
-                    setSessionFilter('all');
-                    setSelectedThreadKey(null);
-                  }}
+                  onClick={() => switchChannelFilter(item.id as any)}
                   className={`py-1.5 text-[11px] font-medium rounded-md transition-colors whitespace-nowrap ${
                     channelFilter === item.id
                       ? 'bg-slate-800 text-white shadow-sm'
@@ -1056,10 +1156,7 @@ export const MessagingHub: React.FC<MessagingHubProps> = ({ onJobsUpdated }) => 
             {allSessionsForFilter.length > 1 && (
               <select
                 value={sessionFilter}
-                onChange={(e) => {
-                  setSessionFilter(e.target.value);
-                  setSelectedThreadKey(null);
-                }}
+                onChange={(e) => switchSessionFilter(e.target.value)}
                 aria-label="Filter berdasarkan session bot"
                 className="w-full bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-2 text-xs text-slate-200 focus:outline-none focus:border-cyan-500"
               >
@@ -1256,7 +1353,7 @@ export const MessagingHub: React.FC<MessagingHubProps> = ({ onJobsUpdated }) => 
               <div className="sm:col-span-5 flex p-1 rounded-lg bg-slate-950 border border-slate-800">
                 <button
                   type="button"
-                  onClick={() => setComposeChannel('telegram')}
+                  onClick={() => switchComposeChannel('telegram')}
                   className={`flex-1 py-1.5 text-xs font-medium rounded-md transition-colors ${
                     composeChannel === 'telegram' ? 'bg-sky-500/20 text-sky-300' : 'text-slate-400 hover:text-white'
                   }`}
@@ -1265,7 +1362,7 @@ export const MessagingHub: React.FC<MessagingHubProps> = ({ onJobsUpdated }) => 
                 </button>
                 <button
                   type="button"
-                  onClick={() => setComposeChannel('whatsapp')}
+                  onClick={() => switchComposeChannel('whatsapp')}
                   className={`flex-1 py-1.5 text-xs font-medium rounded-md transition-colors ${
                     composeChannel === 'whatsapp' ? 'bg-emerald-500/20 text-emerald-300' : 'text-slate-400 hover:text-white'
                   }`}
@@ -1276,7 +1373,7 @@ export const MessagingHub: React.FC<MessagingHubProps> = ({ onJobsUpdated }) => 
 
               <select
                 value={composeSessionId}
-                onChange={(e) => setComposeSessionId(e.target.value)}
+                onChange={(e) => switchComposeSession(e.target.value)}
                 aria-label="Pilih session pengirim"
                 className="sm:col-span-7 bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-2 text-xs text-slate-200 focus:outline-none focus:border-cyan-500"
               >
@@ -1347,10 +1444,7 @@ export const MessagingHub: React.FC<MessagingHubProps> = ({ onJobsUpdated }) => 
           <div className="p-3 border-b border-slate-800 grid grid-cols-3 gap-1.5 bg-slate-900">
             <button
               type="button"
-              onClick={() => {
-                setActiveConfigTab('telegram');
-                setShowNewSessionForm(false);
-              }}
+              onClick={() => switchConfigTab('telegram')}
               className={`py-2 px-2 rounded-lg text-[11px] font-semibold transition-colors flex items-center justify-center gap-1.5 whitespace-nowrap ${
                 activeConfigTab === 'telegram'
                   ? 'bg-sky-500 text-slate-950'
@@ -1362,10 +1456,7 @@ export const MessagingHub: React.FC<MessagingHubProps> = ({ onJobsUpdated }) => 
             </button>
             <button
               type="button"
-              onClick={() => {
-                setActiveConfigTab('whatsapp');
-                setShowNewSessionForm(false);
-              }}
+              onClick={() => switchConfigTab('whatsapp')}
               className={`py-2 px-2 rounded-lg text-[11px] font-semibold transition-colors flex items-center justify-center gap-1.5 whitespace-nowrap ${
                 activeConfigTab === 'whatsapp'
                   ? 'bg-emerald-500 text-slate-950'
@@ -1377,10 +1468,7 @@ export const MessagingHub: React.FC<MessagingHubProps> = ({ onJobsUpdated }) => 
             </button>
             <button
               type="button"
-              onClick={() => {
-                setActiveConfigTab('hermes');
-                setShowNewSessionForm(false);
-              }}
+              onClick={() => switchConfigTab('hermes')}
               className={`py-2 px-2 rounded-lg text-[11px] font-semibold transition-colors flex items-center justify-center gap-1.5 whitespace-nowrap ${
                 activeConfigTab === 'hermes'
                   ? 'bg-violet-500 text-slate-950'
@@ -1903,6 +1991,39 @@ export const MessagingHub: React.FC<MessagingHubProps> = ({ onJobsUpdated }) => 
                     )}
                   </div>
                 )}
+
+                {/* Live 24/7 Background Watcher Telemetry */}
+                <div className="p-2.5 rounded-lg bg-slate-950/70 border border-slate-800 text-[11px] space-y-1.5">
+                  <div className="flex items-center justify-between">
+                    <div className="flex items-center gap-1.5 font-medium text-slate-200">
+                      <span className="inline-block w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
+                      <span>Log Watcher 24/7 (Daemon Desktop)</span>
+                    </div>
+                    <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-800 text-slate-300">
+                      {hermesStatus?.localInstall?.watcherState?.source === 'tauri_rust_watcher'
+                        ? 'Tauri Rust Worker'
+                        : hermesStatus?.localInstall?.watcherState?.source
+                        ? 'Node Companion'
+                        : 'Siaga Otomatis'}
+                    </span>
+                  </div>
+                  <div className="text-[10px] text-slate-400 font-mono truncate">
+                    {hermesStatus?.localInstall?.watcherState?.activeLogFile
+                      ? `File: ${hermesStatus.localInstall.watcherState.activeLogFile}`
+                      : 'Memantau ~/.hermes/logs/gateway.log & hermes.log'}
+                  </div>
+                  {hermesStatus?.localInstall?.watcherState?.whatsappStatus && (
+                    <div className="flex items-center justify-between text-[10px] text-emerald-400 font-medium">
+                      <span>WhatsApp Handover:</span>
+                      <span>{hermesStatus.localInstall.watcherState.whatsappStatus}</span>
+                    </div>
+                  )}
+                  {hermesStatus?.localInstall?.watcherState?.lastEvent && (
+                    <div className="text-[10px] text-violet-300 font-mono truncate">
+                      Event: {hermesStatus.localInstall.watcherState.lastEvent}
+                    </div>
+                  )}
+                </div>
 
                 {/* One-Click Install / Uninstall & CLI Command */}
                 <div className="space-y-2">

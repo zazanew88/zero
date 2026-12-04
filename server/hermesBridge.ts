@@ -17,6 +17,17 @@ export interface LocalHermesInspection {
   };
   hookInstalled: boolean;
   pluginInstalled: boolean;
+  watcherState?: {
+    active: boolean;
+    source?: string;
+    updatedAt?: string;
+    lastEvent?: string;
+    activeLogFile?: string;
+    whatsappStatus?: string;
+    telegramStatus?: string;
+    gatewayStatus?: string;
+    lastError?: string;
+  };
 }
 
 function getHermesPaths() {
@@ -74,6 +85,27 @@ export function inspectLocalHermesInstall(): LocalHermesInspection {
     }
   }
 
+  let watcherState: LocalHermesInspection['watcherState'] = undefined;
+  try {
+    const watcherJsonPath = path.resolve(process.cwd(), '.zero_data', 'hermes_watcher.json');
+    if (fs.existsSync(watcherJsonPath)) {
+      const parsed = JSON.parse(fs.readFileSync(watcherJsonPath, 'utf8'));
+      watcherState = {
+        active: true,
+        source: parsed.source,
+        updatedAt: parsed.updated_at,
+        lastEvent: parsed.last_event,
+        activeLogFile: parsed.active_log_file,
+        whatsappStatus: parsed.whatsapp_status,
+        telegramStatus: parsed.telegram_status,
+        gatewayStatus: parsed.gateway_status,
+        lastError: parsed.last_error
+      };
+    }
+  } catch {
+    // Ignore unreadable watcher json
+  }
+
   return {
     hermesHomeExists,
     hermesHomePath: hermesHome,
@@ -86,8 +118,144 @@ export function inspectLocalHermesInstall(): LocalHermesInspection {
       fs.existsSync(path.join(hookDir, 'handler.py')),
     pluginInstalled:
       fs.existsSync(path.join(pluginDir, 'plugin.yaml')) &&
-      fs.existsSync(path.join(pluginDir, '__init__.py'))
+      fs.existsSync(path.join(pluginDir, '__init__.py')),
+    watcherState
   };
+}
+
+export function findActiveHermesLogPath(): string | null {
+  const home = os.homedir();
+  const hermesDir = path.join(home, '.hermes');
+  const candidates = [
+    path.join(hermesDir, 'logs', 'gateway.log'),
+    path.join(hermesDir, 'logs', 'hermes.log'),
+    path.join(hermesDir, 'hermes.log'),
+    path.join(hermesDir, 'gateway.log'),
+    path.join(process.cwd(), '.zero_data', 'hermes_piggyback.log')
+  ];
+
+  for (const c of candidates) {
+    if (fs.existsSync(c)) {
+      try {
+        if (fs.statSync(c).isFile()) return c;
+      } catch {}
+    }
+  }
+  return null;
+}
+
+export function startHermesLogWatcherNode(params: {
+  onSync: (status: {
+    source: string;
+    activeLogFile?: string;
+    lastEvent: string;
+    whatsappStatus?: string;
+    telegramStatus?: string;
+    gatewayStatus?: string;
+    lastError?: string;
+  }) => void;
+  intervalMs?: number;
+}) {
+  let currentFile: string | null = null;
+  let offset = 0;
+  let lastSync = 0;
+  const interval = params.intervalMs || 3000;
+
+  const timer = setInterval(() => {
+    try {
+      const activeLog = findActiveHermesLogPath();
+      const now = Date.now();
+      if (!activeLog) {
+        if (now - lastSync >= 20000) {
+          params.onSync({
+            source: 'node_companion_watcher',
+            lastEvent: 'Menunggu log daemon Hermes (~/.hermes/logs)'
+          });
+          lastSync = now;
+        }
+        return;
+      }
+
+      if (currentFile !== activeLog) {
+        currentFile = activeLog;
+        offset = 0;
+      }
+
+      const stat = fs.statSync(activeLog);
+      if (stat.size < offset) {
+        offset = 0;
+      }
+
+      if (stat.size > offset) {
+        const stream = fs.createReadStream(activeLog, {
+          start: offset,
+          end: stat.size,
+          encoding: 'utf8'
+        });
+
+        let chunk = '';
+        stream.on('data', (d) => { chunk += d; });
+        stream.on('end', () => {
+          offset = stat.size;
+          const lines = chunk.split(/\r?\n/).filter(Boolean);
+          if (lines.length > 0) {
+            let lastEvent = '';
+            let whatsappStatus: string | undefined;
+            let telegramStatus: string | undefined;
+            let gatewayStatus: string | undefined;
+            let lastError: string | undefined;
+
+            for (const line of lines) {
+              const lower = line.toLowerCase();
+              if (lower.includes('whatsapp')) {
+                if (lower.includes('connected') || lower.includes('active') || lower.includes('logged in')) {
+                  whatsappStatus = 'Online (Baileys Handover Siap)';
+                } else if (lower.includes('qr')) {
+                  whatsappStatus = 'Menunggu scan QR';
+                }
+              }
+              if (lower.includes('telegram')) {
+                if (lower.includes('polling') || lower.includes('started') || lower.includes('connected')) {
+                  telegramStatus = 'Polling Aktif';
+                }
+              }
+              if (lower.includes('gateway')) {
+                if (lower.includes('startup') || lower.includes('listening') || lower.includes('started')) {
+                  gatewayStatus = 'Gateway Aktif 24/7';
+                }
+              }
+              if (lower.includes('error') || lower.includes('exception')) {
+                lastError = line.slice(0, 120);
+              }
+              lastEvent = line.slice(0, 120);
+            }
+
+            params.onSync({
+              source: 'node_companion_watcher',
+              activeLogFile: activeLog,
+              lastEvent: `Hermes Log [${lines.length} baris]: ${lastEvent}`,
+              whatsappStatus,
+              telegramStatus,
+              gatewayStatus,
+              lastError
+            });
+            lastSync = now;
+          }
+        });
+      } else if (now - lastSync >= 20000) {
+        params.onSync({
+          source: 'node_companion_watcher',
+          activeLogFile: activeLog,
+          lastEvent: 'Hermes log watcher siaga (tidak ada baris baru)'
+        });
+        lastSync = now;
+      }
+    } catch {
+      // Graceful ignore
+    }
+  }, interval);
+
+  return () => clearInterval(timer);
 }
 
 export function buildHermesPiggybackFiles(params: {

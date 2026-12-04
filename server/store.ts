@@ -286,7 +286,15 @@ export function createStoreManager(baseDir: string) {
   function saveStore() {
     try {
       fs.mkdirSync(dataDir, { recursive: true });
-      fs.writeFileSync(storeFile, JSON.stringify(store, null, 2), 'utf8');
+      const tmpFile = path.join(dataDir, `zero_store.json.tmp.${Date.now()}.${Math.random().toString(36).slice(2, 7)}`);
+      fs.writeFileSync(tmpFile, JSON.stringify(store, null, 2), 'utf8');
+      try {
+        fs.renameSync(tmpFile, storeFile);
+      } catch {
+        // Fallback for Windows if target file is momentarily open
+        fs.copyFileSync(tmpFile, storeFile);
+        try { fs.unlinkSync(tmpFile); } catch {}
+      }
     } catch (err) {
       console.error('Failed to persist ZERO store:', err);
     }

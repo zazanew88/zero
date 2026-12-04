@@ -24,7 +24,8 @@ import {
   inspectLocalHermesInstall,
   buildHermesPiggybackFiles,
   installHermesPiggybackLocally,
-  uninstallHermesPiggybackLocally
+  uninstallHermesPiggybackLocally,
+  startHermesLogWatcherNode
 } from './server/hermesBridge';
 
 const execAsync = promisify(exec);
@@ -3497,6 +3498,75 @@ async function startServer() {
     }
   });
 
+  // 9.1 Background Daemon Watcher Sync Route (Tauri Rust & Node Coordination)
+  app.post('/api/hermes/watcher/sync', (req, res) => {
+    try {
+      const clientIp = req.ip || req.socket.remoteAddress || '';
+      const isLoopback =
+        clientIp === '127.0.0.1' ||
+        clientIp === '::1' ||
+        clientIp === '::ffff:127.0.0.1' ||
+        clientIp.endsWith('127.0.0.1');
+
+      const expectedSecret = store.hermesBridge.bridgeSecret;
+      const clientSecret = req.headers['x-zero-bridge-secret'];
+      const hasValidSecret = expectedSecret && clientSecret === expectedSecret;
+
+      if (!isLoopback && !hasValidSecret) {
+        return res.status(403).json({ error: 'Akses watcher sync hanya diizinkan via loopback atau bridge secret sah.' });
+      }
+
+      const {
+        source = 'unknown_watcher',
+        updated_at,
+        active_log_file,
+        last_event,
+        whatsapp_status,
+        telegram_status,
+        gateway_status,
+        handover_detected,
+        last_error
+      } = req.body || {};
+
+      store.hermesBridge.lastHeartbeatAt = updated_at || new Date().toISOString();
+      if (last_event && typeof last_event === 'string') {
+        store.hermesBridge.lastEventSummary = last_event.slice(0, 160);
+      }
+      if (last_error && typeof last_error === 'string') {
+        store.hermesBridge.lastError = last_error.slice(0, 160);
+      } else if (last_error === null) {
+        store.hermesBridge.lastError = null;
+      }
+
+      // Synchronize to .zero_data/hermes_watcher.json for persistent state
+      try {
+        const dataDir = path.resolve(process.cwd(), '.zero_data');
+        if (!fs.existsSync(dataDir)) fs.mkdirSync(dataDir, { recursive: true });
+        const watcherPayload = {
+          updated_at: updated_at || new Date().toISOString(),
+          source,
+          active_log_file: active_log_file || null,
+          last_event: last_event || 'Watcher heartbeat sinkron',
+          whatsapp_status: whatsapp_status || null,
+          telegram_status: telegram_status || null,
+          gateway_status: gateway_status || null,
+          handover_detected: Boolean(handover_detected),
+          last_error: last_error || null
+        };
+        const tmpPath = path.join(dataDir, `hermes_watcher.json.tmp.${Date.now()}`);
+        fs.writeFileSync(tmpPath, JSON.stringify(watcherPayload, null, 2), 'utf8');
+        fs.renameSync(tmpPath, path.join(dataDir, 'hermes_watcher.json'));
+      } catch (err: any) {
+        console.warn('[Hermes Watcher Sync] Gagal memperbarui hermes_watcher.json:', err.message);
+      }
+
+      saveStore();
+      res.json({ success: true, timestamp: new Date().toISOString() });
+    } catch (err: any) {
+      res.status(500).json({ error: err.message || 'Gagal menyinkronkan status watcher.' });
+    }
+  });
+
   // 10. Long-Term Cross-Channel Memory Routes (Phase 2)
   app.get('/api/memory', (_req, res) => {
     const items = store.memories.map(({ embedding: _emb, ...rest }) => ({
@@ -3793,6 +3863,38 @@ async function startServer() {
   const PORT = 3000;
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`ZERO OS server running on http://0.0.0.0:${PORT}`);
+
+    // Start background Node companion log watcher for Hermes 24/7 monitoring
+    startHermesLogWatcherNode({
+      onSync: (status) => {
+        store.hermesBridge.lastHeartbeatAt = new Date().toISOString();
+        if (status.lastEvent) {
+          store.hermesBridge.lastEventSummary = status.lastEvent.slice(0, 160);
+        }
+        if (status.lastError) {
+          store.hermesBridge.lastError = status.lastError.slice(0, 160);
+        }
+        try {
+          const dataDir = path.resolve(process.cwd(), '.zero_data');
+          if (!fs.existsSync(dataDir)) fs.mkdirSync(dataDir, { recursive: true });
+          const watcherPayload = {
+            updated_at: new Date().toISOString(),
+            source: status.source,
+            active_log_file: status.activeLogFile || null,
+            last_event: status.lastEvent,
+            whatsapp_status: status.whatsappStatus || null,
+            telegram_status: status.telegramStatus || null,
+            gateway_status: status.gatewayStatus || null,
+            handover_detected: false,
+            last_error: status.lastError || null
+          };
+          const tmpPath = path.join(dataDir, `hermes_watcher.json.tmp.${Date.now()}`);
+          fs.writeFileSync(tmpPath, JSON.stringify(watcherPayload, null, 2), 'utf8');
+          fs.renameSync(tmpPath, path.join(dataDir, 'hermes_watcher.json'));
+        } catch {}
+        saveStore();
+      }
+    });
   });
 }
 
