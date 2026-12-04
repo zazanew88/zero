@@ -34,6 +34,11 @@ import {
   buildDynamicAgentInstruction,
   GovernanceDocId
 } from './server/governance';
+import {
+  loadAdvancedFeatures,
+  saveAdvancedFeatures,
+  AdvancedFeatureState
+} from './server/advancedEngine';
 
 const execAsync = promisify(exec);
 const __dirname = path.resolve();
@@ -3898,6 +3903,37 @@ async function startServer() {
       res.json({ success: true, doc: reset });
     } catch (err: any) {
       res.status(500).json({ error: err.message || 'Gagal mereset dokumen governance.' });
+    }
+  });
+
+  // 15. Advanced Roadmap Features (MCP, Critic Reviewer, DAG, SQLite RAG, Security Vault)
+  app.get('/api/advanced', (_req, res) => {
+    try {
+      const state = loadAdvancedFeatures();
+      res.json({ success: true, state });
+    } catch (err: any) {
+      res.status(500).json({ error: err.message || 'Gagal memuat status fitur advanced.' });
+    }
+  });
+
+  app.post('/api/advanced', (req, res) => {
+    try {
+      const current = loadAdvancedFeatures();
+      const updated: AdvancedFeatureState = {
+        mcpServers: Array.isArray(req.body?.mcpServers) ? req.body.mcpServers : current.mcpServers,
+        criticReviewerEnabled: typeof req.body?.criticReviewerEnabled === 'boolean' ? req.body.criticReviewerEnabled : current.criticReviewerEnabled,
+        parallelDagEnabled: typeof req.body?.parallelDagEnabled === 'boolean' ? req.body.parallelDagEnabled : current.parallelDagEnabled,
+        sqliteRagActive: typeof req.body?.sqliteRagActive === 'boolean' ? req.body.sqliteRagActive : current.sqliteRagActive,
+        securityVault: {
+          dpapiEnabled: typeof req.body?.securityVault?.dpapiEnabled === 'boolean' ? req.body.securityVault.dpapiEnabled : current.securityVault.dpapiEnabled,
+          strongholdLocked: typeof req.body?.securityVault?.strongholdLocked === 'boolean' ? req.body.securityVault.strongholdLocked : current.securityVault.strongholdLocked,
+          auditTrailCount: Number(req.body?.securityVault?.auditTrailCount || current.securityVault.auditTrailCount)
+        }
+      };
+      saveAdvancedFeatures(updated);
+      res.json({ success: true, state: updated });
+    } catch (err: any) {
+      res.status(500).json({ error: err.message || 'Gagal menyimpan status fitur advanced.' });
     }
   });
 

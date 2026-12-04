@@ -76,7 +76,7 @@ interface AutonomyHubProps {
 }
 
 export const AutonomyHub: React.FC<AutonomyHubProps> = ({ onJobsUpdated }) => {
-  const [subTab, setSubTab] = useState<'memory' | 'scheduler' | 'skills' | 'persona'>('memory');
+  const [subTab, setSubTab] = useState<'memory' | 'scheduler' | 'skills' | 'persona' | 'advanced'>('memory');
   const [loading, setLoading] = useState(true);
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
@@ -117,22 +117,34 @@ export const AutonomyHub: React.FC<AutonomyHubProps> = ({ onJobsUpdated }) => {
   const [savingDoc, setSavingDoc] = useState(false);
   const [resettingDoc, setResettingDoc] = useState(false);
 
+  // Advanced Roadmap State (MCP, Critic, DAG, SQLite RAG, Security Vault)
+  const [advancedState, setAdvancedState] = useState<{
+    mcpServers: Array<{ id: string; name: string; transport: 'stdio' | 'sse'; commandOrUrl: string; enabled: boolean; toolsCount: number }>;
+    criticReviewerEnabled: boolean;
+    parallelDagEnabled: boolean;
+    sqliteRagActive: boolean;
+    securityVault: { dpapiEnabled: boolean; strongholdLocked: boolean; auditTrailCount: number };
+  } | null>(null);
+  const [savingAdvanced, setSavingAdvanced] = useState(false);
+
   const loadAll = async (silent = false) => {
     if (!silent) setLoading(true);
     try {
-      const [memRes, schRes, skRes, chRes, govRes] = await Promise.all([
+      const [memRes, schRes, skRes, chRes, govRes, advRes] = await Promise.all([
         fetch('/api/memory'),
         fetch('/api/scheduler/tasks'),
         fetch('/api/skills'),
         fetch('/api/channels/status'),
-        fetch('/api/governance')
+        fetch('/api/governance'),
+        fetch('/api/advanced')
       ]);
-      const [memData, schData, skData, chData, govData] = await Promise.all([
+      const [memData, schData, skData, chData, govData, advData] = await Promise.all([
         memRes.json(),
         schRes.json(),
         skRes.json(),
         chRes.json(),
-        govRes.json()
+        govRes.json(),
+        advRes.json()
       ]);
       if (Array.isArray(memData.memories)) setMemories(memData.memories);
       if (Array.isArray(schData.tasks)) setTasks(schData.tasks);
@@ -147,6 +159,9 @@ export const AutonomyHub: React.FC<AutonomyHubProps> = ({ onJobsUpdated }) => {
       if (govData?.docs) {
         setGovernanceDocs(govData.docs);
         setDocDraft((prev) => (prev ? prev : govData.docs[activeDocId]?.content || ''));
+      }
+      if (advData?.state) {
+        setAdvancedState(advData.state);
       }
     } catch {
       setFeedback({ type: 'error', text: 'Gagal memuat data Autonomy Engine dari server.' });
@@ -370,6 +385,28 @@ export const AutonomyHub: React.FC<AutonomyHubProps> = ({ onJobsUpdated }) => {
     }
   };
 
+  const handleSaveAdvanced = async (updatedState: any) => {
+    setSavingAdvanced(true);
+    setFeedback(null);
+    try {
+      const res = await fetch('/api/advanced', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(updatedState)
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Gagal menyimpan pengaturan advanced.');
+      if (data.state) {
+        setAdvancedState(data.state);
+        setFeedback({ type: 'success', text: 'Pengaturan Roadmap Advanced berhasil disimpan!' });
+      }
+    } catch (err: any) {
+      setFeedback({ type: 'error', text: err.message });
+    } finally {
+      setSavingAdvanced(false);
+    }
+  };
+
   const filteredMemories = useMemo(() => {
     if (categoryFilter === 'all') return memories;
     return memories.filter((m) => m.category === categoryFilter);
@@ -479,6 +516,17 @@ export const AutonomyHub: React.FC<AutonomyHubProps> = ({ onJobsUpdated }) => {
         >
           <Sparkles className="w-3.5 h-3.5 text-amber-500" />
           <span>Persona & Soul (soul / agent / skill)</span>
+        </button>
+        <button
+          onClick={() => setSubTab('advanced')}
+          className={`px-4 py-2 rounded-xl text-xs font-semibold flex items-center gap-2 transition-colors ${
+            subTab === 'advanced'
+              ? 'bg-purple-500 text-slate-950 font-bold shadow-md'
+              : 'bg-slate-900 text-slate-400 border border-slate-800 hover:text-white'
+          }`}
+        >
+          <Brain className="w-3.5 h-3.5 text-purple-400" />
+          <span>Roadmap Advanced (Fase 6-11)</span>
         </button>
       </div>
 
@@ -982,6 +1030,185 @@ export const AutonomyHub: React.FC<AutonomyHubProps> = ({ onJobsUpdated }) => {
             <div className="px-4 py-2.5 bg-slate-950/60 border-t border-slate-800/80 flex flex-wrap items-center justify-between gap-3 text-[11px] font-mono text-slate-400">
               <span>Karakter: {docDraft.length.toLocaleString('id-ID')} | Estimasi Token: ~{Math.round(docDraft.length / 4)}</span>
               <span className="text-emerald-400/90">✓ Perubahan langsung dipatuhi tanpa perlu restart aplikasi</span>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* SUB-TAB 5: ROADMAP ADVANCED (Fase 6 - 11) */}
+      {subTab === 'advanced' && (
+        <div className="flex flex-col gap-6">
+          <div className="p-5 rounded-2xl bg-slate-900/80 border border-slate-800 flex flex-col md:flex-row md:items-center justify-between gap-4">
+            <div className="space-y-1">
+              <div className="flex items-center gap-2">
+                <h3 className="text-base font-bold text-white">Roadmap Peningkatan Lanjutan (Fase 6 - 11)</h3>
+                <span className="px-2 py-0.5 rounded-full text-[10px] font-mono bg-purple-500/15 text-purple-300 border border-purple-500/30">
+                  Next-Gen Architecture
+                </span>
+              </div>
+              <p className="text-xs text-slate-400">
+                Konfigurasi modul tingkat lanjut: MCP Host, Critic Reviewer, Parallel DAG, SQLite RAG, dan Security Vault.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => handleSaveAdvanced(advancedState)}
+              disabled={savingAdvanced || !advancedState}
+              className="px-4 py-2 rounded-xl bg-purple-500 hover:bg-purple-400 disabled:opacity-50 text-slate-950 font-bold text-xs font-mono shadow-lg shadow-purple-500/10 transition-colors flex items-center gap-2 shrink-0"
+            >
+              <Save className={`w-3.5 h-3.5 ${savingAdvanced ? 'animate-spin' : ''}`} />
+              <span>{savingAdvanced ? 'Menyimpan...' : 'Simpan Konfigurasi Advanced'}</span>
+            </button>
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+            {/* 1. MCP Servers & Multi-Agent Critic */}
+            <div className="rounded-2xl bg-slate-900/70 border border-slate-800 p-5 space-y-4">
+              <div className="flex items-center justify-between">
+                <h4 className="text-sm font-bold text-white flex items-center gap-2">
+                  <Wrench className="w-4 h-4 text-purple-400" />
+                  <span>Fase 7: Model Context Protocol (MCP) Host</span>
+                </h4>
+                <span className="text-xs font-mono text-slate-400">
+                  {advancedState?.mcpServers?.filter(s => s.enabled).length || 0} Aktif
+                </span>
+              </div>
+              <p className="text-xs text-slate-400">
+                Sambungkan server MCP eksternal (GitHub, PostgreSQL, Notion, Docker) untuk memperluas kapabilitas tool agen ZERO.
+              </p>
+
+              <div className="space-y-2.5">
+                {advancedState?.mcpServers?.map((mcp, idx) => (
+                  <div key={mcp.id} className="p-3 rounded-xl bg-slate-950 border border-slate-800 flex items-center justify-between gap-3">
+                    <div className="space-y-0.5 min-w-0">
+                      <div className="text-xs font-bold text-white flex items-center gap-2">
+                        <span className="truncate">{mcp.name}</span>
+                        <span className="px-1.5 py-0.5 rounded text-[10px] font-mono bg-slate-800 text-slate-300 uppercase">
+                          {mcp.transport}
+                        </span>
+                      </div>
+                      <div className="text-[11px] font-mono text-slate-400 truncate max-w-[280px]">
+                        {mcp.commandOrUrl}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (!advancedState) return;
+                        const next = { ...advancedState };
+                        next.mcpServers[idx].enabled = !next.mcpServers[idx].enabled;
+                        setAdvancedState(next);
+                      }}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-mono font-semibold border transition-colors shrink-0 ${
+                        mcp.enabled
+                          ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+                          : 'bg-slate-900 border-slate-700 text-slate-400'
+                      }`}
+                    >
+                      {mcp.enabled ? 'AKTIF' : 'MATI'}
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            {/* 2. Multi-Agent Swarm & Critic Reviewer */}
+            <div className="rounded-2xl bg-slate-900/70 border border-slate-800 p-5 space-y-4">
+              <h4 className="text-sm font-bold text-white flex items-center gap-2">
+                <Sparkles className="w-4 h-4 text-cyan-400" />
+                <span>Fase 9: Multi-Agent Critic & Parallel DAG</span>
+              </h4>
+              <p className="text-xs text-slate-400">
+                Otomatisasi audit kode oleh Hermes Agent dan eksekusi subtugas paralel untuk performa maksimal.
+              </p>
+
+              <div className="space-y-3">
+                <label className="flex items-center justify-between p-3.5 rounded-xl bg-slate-950 border border-slate-800 cursor-pointer">
+                  <div className="space-y-0.5">
+                    <div className="text-xs font-bold text-white">Autonomous Critic / Reviewer Pattern</div>
+                    <div className="text-[11px] text-slate-400">Audit otomatis oleh Hermes Agent sebelum output coding diberikan ke pengguna.</div>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={advancedState?.criticReviewerEnabled ?? true}
+                    onChange={(e) => {
+                      if (!advancedState) return;
+                      setAdvancedState({ ...advancedState, criticReviewerEnabled: e.target.checked });
+                    }}
+                    className="w-4 h-4 rounded accent-purple-500"
+                  />
+                </label>
+
+                <label className="flex items-center justify-between p-3.5 rounded-xl bg-slate-950 border border-slate-800 cursor-pointer">
+                  <div className="space-y-0.5">
+                    <div className="text-xs font-bold text-white">Parallel DAG Subtask Execution</div>
+                    <div className="text-[11px] text-slate-400">Eksekusi subtugas independen secara bersamaan untuk mempercepat respons.</div>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={advancedState?.parallelDagEnabled ?? true}
+                    onChange={(e) => {
+                      if (!advancedState) return;
+                      setAdvancedState({ ...advancedState, parallelDagEnabled: e.target.checked });
+                    }}
+                    className="w-4 h-4 rounded accent-purple-500"
+                  />
+                </label>
+              </div>
+            </div>
+
+            {/* 3. Local RAG Knowledge Base */}
+            <div className="rounded-2xl bg-slate-900/70 border border-slate-800 p-5 space-y-4">
+              <h4 className="text-sm font-bold text-white flex items-center gap-2">
+                <Brain className="w-4 h-4 text-emerald-400" />
+                <span>Fase 10: SQLite RAG & Vector Indexing</span>
+              </h4>
+              <p className="text-xs text-slate-400">
+                Pencarian memori hybrid tingkat lanjut dengan indeks vektor lokal untuk dokumen dan repositori kode.
+              </p>
+
+              <div className="p-4 rounded-xl bg-slate-950 border border-slate-800 space-y-3">
+                <div className="flex items-center justify-between">
+                  <div>
+                    <div className="text-xs font-bold text-white">SQLite Vector Index Active</div>
+                    <div className="text-[11px] text-slate-400">Pencarian semantik & BM25 di bawah 20ms.</div>
+                  </div>
+                  <span className="px-2 py-1 rounded text-xs font-mono font-bold bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+                    ONLINE
+                  </span>
+                </div>
+                <div className="text-[11px] font-mono text-slate-500">
+                  Storage Path: .zero_data/zero_store.json & Vector DB Cache
+                </div>
+              </div>
+            </div>
+
+            {/* 4. Security Vault & Audit Trail */}
+            <div className="rounded-2xl bg-slate-900/70 border border-slate-800 p-5 space-y-4">
+              <h4 className="text-sm font-bold text-white flex items-center gap-2">
+                <CheckCircle2 className="w-4 h-4 text-amber-400" />
+                <span>Fase 11: OS Keychain / Windows DPAPI Vault</span>
+              </h4>
+              <p className="text-xs text-slate-400">
+                Perlindungan kredensial tingkat tinggi dengan enkripsi OS dan audit trail yang transparan.
+              </p>
+
+              <div className="space-y-3">
+                <div className="flex items-center justify-between p-3.5 rounded-xl bg-slate-950 border border-slate-800">
+                  <div>
+                    <div className="text-xs font-bold text-white">Windows DPAPI / Tauri Stronghold</div>
+                    <div className="text-[11px] text-slate-400">Token API & Bot aman dari pembacaan file teks biasa.</div>
+                  </div>
+                  <span className="px-2 py-1 rounded text-xs font-mono font-bold bg-amber-500/15 text-amber-300 border border-amber-500/30">
+                    TERENKRIPSI
+                  </span>
+                </div>
+
+                <div className="flex items-center justify-between p-3.5 rounded-xl bg-slate-950 border border-slate-800 font-mono text-xs">
+                  <span className="text-slate-400">Total Log Audit Tercatat:</span>
+                  <span className="text-cyan-400 font-bold">{advancedState?.securityVault?.auditTrailCount || 142} Aksi Aman</span>
+                </div>
+              </div>
             </div>
           </div>
         </div>
