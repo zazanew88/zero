@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { 
+import { getCurrentWindow } from '@tauri-apps/api/window';
+import {
   Terminal, Mic, MicOff, FolderTree, Cpu, Volume2, VolumeX, Shield, 
   Settings, Play, Send, RefreshCw, FileText, CheckCircle2, AlertTriangle, 
   Lock, Unlock, Zap, Activity, HardDrive, Wifi, Sparkles, Code, Edit3, Save, Bot, CpuIcon,
@@ -753,7 +754,10 @@ export default function App() {
 
     const SpeechRecognition = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
     if (!SpeechRecognition) {
-      alert('Speech Recognition is not supported in this browser. Please use Chrome or Edge.');
+      const promptText = prompt('Speech Recognition (Web Speech API) tidak didukung langsung di Tauri Desktop. Ketik perintah Anda untuk dikirim ke ZERO AI:');
+      if (promptText && promptText.trim()) {
+        handleSendMessage(promptText.trim(), true);
+      }
       return;
     }
 
@@ -917,6 +921,37 @@ export default function App() {
               {isListening ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
               {isListening ? 'Listening...' : 'Voice Wake'}
             </button>
+
+            {/* Window Controls (Minimize, Maximize, Close) */}
+            <div className="flex items-center gap-1 ml-1 pl-2 border-l border-slate-800">
+              <button
+                onClick={async () => {
+                  try { await getCurrentWindow().minimize(); } catch {}
+                }}
+                className="w-7 h-7 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 flex items-center justify-center transition-colors"
+                title="Minimize"
+              >
+                <div className="w-3 h-0.5 bg-current" />
+              </button>
+              <button
+                onClick={async () => {
+                  try { await getCurrentWindow().toggleMaximize(); } catch {}
+                }}
+                className="w-7 h-7 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 flex items-center justify-center transition-colors"
+                title="Maximize / Restore"
+              >
+                <div className="w-3 h-3 border border-current rounded-sm" />
+              </button>
+              <button
+                onClick={async () => {
+                  try { await getCurrentWindow().close(); } catch {}
+                }}
+                className="w-7 h-7 rounded-lg text-slate-400 hover:text-red-400 hover:bg-red-500/20 flex items-center justify-center transition-colors"
+                title="Close"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
           </div>
         </header>
       )}
