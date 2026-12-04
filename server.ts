@@ -47,7 +47,7 @@ type TaskCategory = 'coding' | 'reasoning' | 'system_ops' | 'creative' | 'genera
 type AgentRole = 'ZERO Core' | 'Hermes Agent' | 'DeepAI Code';
 
 interface ProviderConfig {
-  mode: 'auto' | 'gemini' | 'freellmapi';
+  mode: 'auto' | 'gemini' | 'freellmapi' | 'unlid';
   autoRouting: boolean;
   freellmApiUrl: string;
   freellmApiKey: string;
@@ -1214,6 +1214,30 @@ async function startServer() {
   }> {
     const sourceChannel = options.sourceChannel || 'desktop';
 
+    // If Unlid.ai master mode is selected, try Unlid first, with automatic fallback to Gemini/FreeLLMAPI on rate limit or credit exhaustion
+    if (providerConfig.mode === 'unlid' || providerConfig.freellmApiUrl.includes('unlid.ai')) {
+      try {
+        const res = await callFreeLlmWithTools(
+          systemPrompt,
+          userMessage,
+          providerConfig.defaultModel || 'glm-5.3-flash-uncensored',
+          sourceChannel,
+          options.imagePart
+        );
+        if (res.text) {
+          return {
+            text: res.text,
+            provider: 'Unlid.ai Master Uncensored',
+            modelUsed: res.modelUsed,
+            steps: res.steps,
+            groundingUrls: []
+          };
+        }
+      } catch (unlidErr: any) {
+        console.warn('[Unlid Master] Gagal atau kredit habis, beralih ke failover Google Gemini/FreeLLMAPI:', unlidErr.message);
+      }
+    }
+
     if (providerConfig.mode === 'freellmapi') {
       const res = await callFreeLlmWithTools(systemPrompt, userMessage, freeModel, sourceChannel, options.imagePart);
       return {
@@ -1505,6 +1529,7 @@ async function startServer() {
       hasFreeLlmApiKey: Boolean(providerConfig.freellmApiKey && providerConfig.freellmApiKey !== 'freellmapi-your-unified-key'),
       availableProviders: [
         'Google Gemini (Native SDK)',
+        'Unlid.ai Master Uncensored (https://api.unlid.ai/v1)',
         'FreeLLMAPI Server / Docker (http://localhost:3001/v1)',
         'FreeLLMAPI Windows Desktop App (http://127.0.0.1:31415/v1)',
         'Virtual Smart Models: auto & fusion (87 Providers, 1,313 Endpoints)'
