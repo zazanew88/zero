@@ -64,7 +64,7 @@ export default function App() {
   const [isSpeaking, setIsSpeaking] = useState(false);
   const [voiceReplyEnabled, setVoiceReplyEnabled] = useState(true);
   const [speechOverride, setSpeechOverride] = useState<string | null>(null);
-  const [avatarCommand, setAvatarCommand] = useState<{ type: 'fly_left' | 'fly_right' | 'fly_random' | 'sleep' | 'wake'; seq: number } | null>(null);
+  const [avatarCommand, setAvatarCommand] = useState<{ type: 'fly_left' | 'fly_right' | 'fly_random' | 'sleep' | 'wake' | 'summon'; seq: number } | null>(null);
   const [attachedImage, setAttachedImage] = useState<{ dataUrl: string; base64: string; mimeType: string; name: string } | null>(null);
   const [expandedTraces, setExpandedTraces] = useState<Record<string, boolean>>({});
   const visionInputRef = useRef<HTMLInputElement>(null);
@@ -182,6 +182,74 @@ export default function App() {
   useEffect(() => {
     deepaiEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [deepaiMessages, deepaiThinking]);
+
+  // Desktop Overlay & Avatar Summon Functions
+  const toggleDesktopOverlay = async (mode?: boolean) => {
+    const nextMode = typeof mode === 'boolean' ? mode : !isOverlayOnly;
+    setIsOverlayOnly(nextMode);
+
+    if (nextMode) {
+      setAvatarCommand({ type: 'summon', seq: Date.now() });
+    }
+
+    if (typeof window !== 'undefined' && (window as any).__TAURI_INTERNALS__) {
+      try {
+        const { invoke } = await import('@tauri-apps/api/core');
+        await invoke('toggle_overlay_mode', { overlayOnly: nextMode });
+      } catch (err) {
+        console.warn('Tauri toggle_overlay_mode call skipped:', err);
+      }
+    }
+  };
+
+  const summonZeroAvatar = async () => {
+    setAvatarCommand({ type: 'summon', seq: Date.now() });
+    if (typeof window !== 'undefined' && (window as any).__TAURI_INTERNALS__) {
+      try {
+        const { invoke } = await import('@tauri-apps/api/core');
+        await invoke('summon_zero_avatar');
+      } catch (err) {
+        console.warn('Tauri summon_zero_avatar call skipped:', err);
+      }
+    }
+  };
+
+  // Global Shortcut listener: Ctrl+Shift+Z / Cmd+Shift+Z / Alt+Shift+Z
+  useEffect(() => {
+    const handleGlobalKeyDown = (e: KeyboardEvent) => {
+      const isZ = e.key === 'z' || e.key === 'Z';
+      const hasModifier = e.ctrlKey || e.metaKey || e.altKey;
+      if (isZ && hasModifier && e.shiftKey) {
+        e.preventDefault();
+        toggleDesktopOverlay();
+      }
+    };
+
+    window.addEventListener('keydown', handleGlobalKeyDown);
+    return () => window.removeEventListener('keydown', handleGlobalKeyDown);
+  }, [isOverlayOnly]);
+
+  // Tauri Native Event listener for zero://toggle-overlay
+  useEffect(() => {
+    let unlisten: (() => void) | null = null;
+    if (typeof window !== 'undefined' && (window as any).__TAURI_INTERNALS__) {
+      import('@tauri-apps/api/event').then(({ listen }) => {
+        listen('zero://toggle-overlay', (event: any) => {
+          const payload = event?.payload;
+          if (payload && typeof payload.overlay_only === 'boolean') {
+            setIsOverlayOnly(payload.overlay_only);
+            if (payload.overlay_only) {
+              setAvatarCommand({ type: 'summon', seq: Date.now() });
+            }
+          }
+        }).then(u => { unlisten = u; });
+      }).catch(() => {});
+    }
+    return () => {
+      if (unlisten) unlisten();
+    };
+  }, []);
+
 
   const fetchFiles = async () => {
     try {
@@ -708,15 +776,30 @@ export default function App() {
 
   return (
     <div className={`text-slate-100 flex flex-col font-sans selection:bg-cyan-500 selection:text-slate-950 transition-colors duration-300 ${isOverlayOnly ? 'min-h-screen bg-transparent pointer-events-none' : 'h-screen overflow-y-auto bg-slate-950'}`}>
-      {/* Quick Return to Workspace Button in Overlay Mode */}
+      {/* Quick Return & Desktop Summon HUD in Overlay Mode */}
       {isOverlayOnly && (
-        <button
-          onClick={() => setIsOverlayOnly(false)}
-          className="fixed top-4 right-4 z-40 pointer-events-auto px-3.5 py-1.5 rounded-xl bg-slate-900/90 hover:bg-slate-800 text-xs text-cyan-400 border border-slate-700/80 shadow-xl backdrop-blur-md flex items-center gap-1.5 transition-all hover:scale-105"
-        >
-          <Sparkles className="w-3.5 h-3.5 text-cyan-400" />
-          <span>Buka Workspace</span>
-        </button>
+        <div className="fixed top-4 right-4 z-40 pointer-events-auto flex items-center gap-2 bg-slate-900/90 hover:bg-slate-900 text-xs border border-slate-700/80 shadow-2xl backdrop-blur-md rounded-2xl p-1.5 transition-all">
+          <div className="flex items-center gap-1.5 px-2.5 py-1 text-[11px] text-slate-300 font-mono">
+            <span className="w-2 h-2 rounded-full bg-emerald-400 animate-ping inline-block" />
+            <span className="font-semibold text-cyan-400">ZERO Desktop</span>
+          </div>
+          <button
+            onClick={summonZeroAvatar}
+            className="px-2.5 py-1 rounded-xl bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-300 border border-cyan-500/30 flex items-center gap-1.5 transition-all hover:scale-105 cursor-pointer"
+            title="Panggil ZERO langsung ke tengah layar Anda"
+          >
+            <Sparkles className="w-3.5 h-3.5 text-cyan-400" />
+            <span>Panggil ZERO</span>
+          </button>
+          <button
+            onClick={() => toggleDesktopOverlay(false)}
+            className="px-2.5 py-1 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-600/60 flex items-center gap-1.5 transition-all hover:scale-105 cursor-pointer"
+            title="Kembali ke Workspace ZERO OS (Ctrl+Shift+Z)"
+          >
+            <span>Buka Workspace</span>
+            <kbd className="px-1.5 py-0.5 text-[9px] bg-slate-950/80 rounded border border-slate-700 text-slate-400 font-mono">Ctrl+Shift+Z</kbd>
+          </button>
+        </div>
       )}
 
       {/* Top Bar Contract (Hidden in pure transparent overlay mode) */}
@@ -819,12 +902,13 @@ export default function App() {
               <span>{isSpeaking ? 'Speaking...' : voiceReplyEnabled ? 'Voice On' : 'Muted'}</span>
             </button>
             <button 
-              onClick={() => setIsOverlayOnly(true)}
-              className="px-3 py-2 text-xs font-medium rounded-xl border border-cyan-500/40 text-cyan-300 hover:bg-cyan-500/10 transition-colors flex items-center gap-1.5 whitespace-nowrap"
-              title="Aktifkan Mode Overlay Desktop"
+              onClick={() => toggleDesktopOverlay(true)}
+              className="px-3 py-2 text-xs font-medium rounded-xl border border-cyan-500/40 text-cyan-300 hover:bg-cyan-500/10 transition-colors flex items-center gap-1.5 whitespace-nowrap group cursor-pointer"
+              title="Lepaskan avatar ZERO melayang bebas di atas semua aplikasi desktop (Ctrl+Shift+Z)"
             >
-              <Sparkles className="w-3.5 h-3.5 text-cyan-400" />
-              <span>Overlay Mode</span>
+              <Sparkles className="w-3.5 h-3.5 text-cyan-400 group-hover:rotate-12 transition-transform" />
+              <span>Lepaskan ke Desktop</span>
+              <kbd className="hidden sm:inline-block px-1.5 py-0.5 text-[10px] bg-slate-800/90 border border-slate-700 rounded text-slate-400 font-mono">Ctrl+Shift+Z</kbd>
             </button>
             <button 
               onClick={toggleListening}
@@ -1896,7 +1980,7 @@ export default function App() {
           setActiveTab(activeTab === 'hermes' ? 'hermes' : activeTab === 'deepai' ? 'deepai' : 'command');
         }}
         onAvatarInteract={(dialogue) => speakText(dialogue)}
-        onToggleOverlayOnly={setIsOverlayOnly}
+        onToggleOverlayOnly={toggleDesktopOverlay}
         isOverlayOnly={isOverlayOnly}
       />
     </div>

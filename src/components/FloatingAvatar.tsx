@@ -22,7 +22,7 @@ interface FloatingAvatarProps {
   isThinking: boolean;
   isSpeaking: boolean;
   speechOverride?: string | null;
-  avatarCommand?: { type: 'fly_left' | 'fly_right' | 'fly_random' | 'sleep' | 'wake'; seq: number } | null;
+  avatarCommand?: { type: 'fly_left' | 'fly_right' | 'fly_random' | 'sleep' | 'wake' | 'summon'; seq: number } | null;
   voiceReplyEnabled?: boolean;
   onToggleVoice?: () => void;
   onStopSpeaking?: () => void;
@@ -296,8 +296,36 @@ export const FloatingAvatar: React.FC<FloatingAvatarProps> = ({
     } else if (avatarCommand.type === 'wake') {
       switchStateWithCrossfade('greeting');
       setSpeechBubble("ZERO bangun dan siap menerima perintah!");
+    } else if (avatarCommand.type === 'summon') {
+      setTargetPos({
+        x: Math.max(margin, window.innerWidth / 2 - 88),
+        y: Math.max(margin, window.innerHeight / 2 - 88)
+      });
+      switchStateWithCrossfade('greeting');
+      setSpeechBubble("ZERO hadir di desktop Anda!");
     }
   }, [avatarCommand, switchStateWithCrossfade]);
+
+  // Listen for Tauri zero://summon-avatar event
+  useEffect(() => {
+    let unlisten: (() => void) | null = null;
+    if (typeof window !== 'undefined' && (window as any).__TAURI_INTERNALS__) {
+      import('@tauri-apps/api/event').then(({ listen }) => {
+        listen('zero://summon-avatar', () => {
+          const margin = 100;
+          setTargetPos({
+            x: Math.max(margin, window.innerWidth / 2 - 88),
+            y: Math.max(margin, window.innerHeight / 2 - 88)
+          });
+          switchStateWithCrossfade('greeting');
+          setSpeechBubble("ZERO hadir dipanggil ke layar Anda!");
+        }).then(u => { unlisten = u; });
+      }).catch(() => {});
+    }
+    return () => {
+      if (unlisten) unlisten();
+    };
+  }, [switchStateWithCrossfade]);
 
   // Idle Sleep Timer (45s of user inactivity)
   useEffect(() => {

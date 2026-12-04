@@ -9,6 +9,7 @@ use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use tauri::Emitter;
 
 #[derive(Serialize, Deserialize, Debug, Clone, Default)]
 struct HermesWatcherState {
@@ -340,8 +341,28 @@ fn start_hermes_log_watcher() {
     });
 }
 
+#[tauri::command]
+fn toggle_overlay_mode(window: tauri::WebviewWindow, overlay_only: bool) -> Result<(), String> {
+    if overlay_only {
+        let _ = window.set_ignore_cursor_events(true);
+        let _ = window.set_always_on_top(true);
+    } else {
+        let _ = window.set_ignore_cursor_events(false);
+    }
+    let _ = window.emit("zero://toggle-overlay", json!({ "overlay_only": overlay_only }));
+    Ok(())
+}
+
+#[tauri::command]
+fn summon_zero_avatar(window: tauri::WebviewWindow) -> Result<(), String> {
+    let _ = window.set_focus();
+    let _ = window.emit("zero://summon-avatar", json!({ "timestamp": iso_8601_now() }));
+    Ok(())
+}
+
 fn main() {
     tauri::Builder::default()
+        .invoke_handler(tauri::generate_handler![toggle_overlay_mode, summon_zero_avatar])
         .setup(|app| {
             #[cfg(debug_assertions)]
             {
