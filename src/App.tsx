@@ -3,9 +3,21 @@ import {
   Terminal, Mic, MicOff, FolderTree, Cpu, Volume2, VolumeX, Shield, 
   Settings, Play, Send, RefreshCw, FileText, CheckCircle2, AlertTriangle, 
   Lock, Unlock, Zap, Activity, HardDrive, Wifi, Sparkles, Code, Edit3, Save, Bot, CpuIcon,
-  Download, ExternalLink
+  Download, ExternalLink, MessageSquare, Layers, Paperclip, X, ChevronDown, ChevronUp
 } from 'lucide-react';
 import { FloatingAvatar } from './components/FloatingAvatar';
+import { MessagingHub } from './components/MessagingHub';
+import { AutonomyHub } from './components/AutonomyHub';
+
+interface AgentStepTrace {
+  step: number;
+  type: string;
+  toolName?: string;
+  argsSummary?: string;
+  outputSummary?: string;
+  status: 'success' | 'blocked' | 'error';
+  durationMs: number;
+}
 
 interface JobInfo {
   id: string;
@@ -16,6 +28,8 @@ interface JobInfo {
   provider: string;
   status: string;
   durationMs?: number;
+  steps?: AgentStepTrace[];
+  groundingUrls?: Array<{ uri: string; title: string }>;
   subtasks?: Array<{
     id: string;
     category: string;
@@ -32,10 +46,12 @@ interface ChatMessage {
   time: string;
   provider?: string;
   job?: JobInfo;
+  groundingUrls?: Array<{ uri: string; title: string }>;
+  imagePreview?: string;
 }
 
 export default function App() {
-  const [activeTab, setActiveTab] = useState<'command' | 'hermes' | 'deepai' | 'files' | 'terminal' | 'system' | 'permissions'>('command');
+  const [activeTab, setActiveTab] = useState<'command' | 'hermes' | 'deepai' | 'autonomy' | 'channels' | 'files' | 'terminal' | 'system' | 'permissions'>('command');
   const [isOverlayOnly, setIsOverlayOnly] = useState(false);
   
   // AI Chat & Voice State (Jarvis / ZERO)
@@ -49,6 +65,9 @@ export default function App() {
   const [voiceReplyEnabled, setVoiceReplyEnabled] = useState(true);
   const [speechOverride, setSpeechOverride] = useState<string | null>(null);
   const [avatarCommand, setAvatarCommand] = useState<{ type: 'fly_left' | 'fly_right' | 'fly_random' | 'sleep' | 'wake'; seq: number } | null>(null);
+  const [attachedImage, setAttachedImage] = useState<{ dataUrl: string; base64: string; mimeType: string; name: string } | null>(null);
+  const [expandedTraces, setExpandedTraces] = useState<Record<string, boolean>>({});
+  const visionInputRef = useRef<HTMLInputElement>(null);
   const chatEndRef = useRef<HTMLDivElement>(null);
 
   // Hermes Agent State
@@ -410,74 +429,150 @@ export default function App() {
     window.speechSynthesis.speak(utterance);
   };
 
+  const readImageBlob = (file: File) => {
+    const allowed = ['image/png', 'image/jpeg', 'image/webp'];
+    if (!allowed.includes(file.type)) {
+      alert('Format gambar harus PNG, JPEG, atau WEBP.');
+      return;
+    }
+    if (file.size > 7.5 * 1024 * 1024) {
+      alert('Ukuran gambar maksimal 7.5 MB.');
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      const dataUrl = String(reader.result || '');
+      const base64 = dataUrl.replace(/^data:image\/[a-zA-Z0-9+.-]+;base64,/, '');
+      setAttachedImage({
+        dataUrl,
+        base64,
+        mimeType: file.type,
+        name: file.name || 'screenshot.png'
+      });
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const handleVisionFileSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (file) readImageBlob(file);
+    e.target.value = '';
+  };
+
+  const handleVisionPaste = (e: React.ClipboardEvent<HTMLInputElement>) => {
+    const items = e.clipboardData?.items;
+    if (!items) return;
+    for (let i = 0; i < items.length; i++) {
+      const item = items[i];
+      if (item.type.startsWith('image/')) {
+        const file = item.getAsFile();
+        if (file) {
+          e.preventDefault();
+          readImageBlob(file);
+          break;
+        }
+      }
+    }
+  };
+
+  const toggleTrace = (key: string) => {
+    setExpandedTraces((prev) => ({ ...prev, [key]: !prev[key] }));
+  };
+
   const handleSendMessage = async (textToSend?: string, shouldSpeak = false) => {
-    const text = textToSend || inputMessage;
-    if (!text.trim()) return;
+    const rawText = textToSend || inputMessage;
+    const currentImage = !textToSend ? attachedImage : null;
+    const text = rawText.trim() || (currentImage ? 'Analisis gambar/screenshot ini secara detail dan rangkum temuan utamanya.' : '');
+    if (!text) return;
 
-    // Check direct spatial/avatar voice commands first
-    const lower = text.toLowerCase();
-    if (/(terbang ke kiri|geser ke kiri|ke kiri)/.test(lower)) {
-      setAvatarCommand({ type: 'fly_left', seq: Date.now() });
-      speakText('Baik, ZERO meluncur ke sisi kiri layar.');
-      if (!textToSend) setInputMessage('');
-      return;
-    }
-    if (/(terbang ke kanan|geser ke kanan|ke kanan)/.test(lower)) {
-      setAvatarCommand({ type: 'fly_right', seq: Date.now() });
-      speakText('Siap, ZERO bergerak ke sisi kanan layar.');
-      if (!textToSend) setInputMessage('');
-      return;
-    }
-    if (/(terbang acak|terbang bebas|keliling)/.test(lower)) {
-      setAvatarCommand({ type: 'fly_random', seq: Date.now() });
-      speakText('Meluncur menjelajahi layar desktop Anda!');
-      if (!textToSend) setInputMessage('');
-      return;
-    }
-    if (/(mode tidur|tidurlah|zero tidur)/.test(lower)) {
-      setAvatarCommand({ type: 'sleep', seq: Date.now() });
-      speakText('Baik, ZERO masuk mode tidur standby.');
-      if (!textToSend) setInputMessage('');
-      return;
-    }
-    if (/(bangun|wake up|zero bangun)/.test(lower)) {
-      setAvatarCommand({ type: 'wake', seq: Date.now() });
-      speakText('ZERO aktif kembali dan siap membantu!');
-      if (!textToSend) setInputMessage('');
-      return;
-    }
-    if (/(mode overlay|sembunyikan dashboard)/.test(lower)) {
-      setIsOverlayOnly(true);
-      speakText('Mengaktifkan mode overlay transparan.');
-      if (!textToSend) setInputMessage('');
-      return;
-    }
-    if (/(buka workspace|tampilkan dashboard)/.test(lower)) {
-      setIsOverlayOnly(false);
-      speakText('Menampilkan workspace dashboard ZERO.');
-      if (!textToSend) setInputMessage('');
-      return;
+    // Check direct spatial/avatar voice commands first (when no image attached)
+    if (!currentImage) {
+      const lower = text.toLowerCase();
+      if (/(terbang ke kiri|geser ke kiri|ke kiri)/.test(lower)) {
+        setAvatarCommand({ type: 'fly_left', seq: Date.now() });
+        speakText('Baik, ZERO meluncur ke sisi kiri layar.');
+        if (!textToSend) setInputMessage('');
+        return;
+      }
+      if (/(terbang ke kanan|geser ke kanan|ke kanan)/.test(lower)) {
+        setAvatarCommand({ type: 'fly_right', seq: Date.now() });
+        speakText('Siap, ZERO bergerak ke sisi kanan layar.');
+        if (!textToSend) setInputMessage('');
+        return;
+      }
+      if (/(terbang acak|terbang bebas|keliling)/.test(lower)) {
+        setAvatarCommand({ type: 'fly_random', seq: Date.now() });
+        speakText('Meluncur menjelajahi layar desktop Anda!');
+        if (!textToSend) setInputMessage('');
+        return;
+      }
+      if (/(mode tidur|tidurlah|zero tidur)/.test(lower)) {
+        setAvatarCommand({ type: 'sleep', seq: Date.now() });
+        speakText('Baik, ZERO masuk mode tidur standby.');
+        if (!textToSend) setInputMessage('');
+        return;
+      }
+      if (/(bangun|wake up|zero bangun)/.test(lower)) {
+        setAvatarCommand({ type: 'wake', seq: Date.now() });
+        speakText('ZERO aktif kembali dan siap membantu!');
+        if (!textToSend) setInputMessage('');
+        return;
+      }
+      if (/(mode overlay|sembunyikan dashboard)/.test(lower)) {
+        setIsOverlayOnly(true);
+        speakText('Mengaktifkan mode overlay transparan.');
+        if (!textToSend) setInputMessage('');
+        return;
+      }
+      if (/(buka workspace|tampilkan dashboard)/.test(lower)) {
+        setIsOverlayOnly(false);
+        speakText('Menampilkan workspace dashboard ZERO.');
+        if (!textToSend) setInputMessage('');
+        return;
+      }
     }
 
-    const userMsg = { role: 'user' as const, text, time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) };
+    const userMsg: ChatMessage = {
+      role: 'user',
+      text,
+      time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+      imagePreview: currentImage?.dataUrl
+    };
     setMessages(prev => [...prev, userMsg]);
-    if (!textToSend) setInputMessage('');
+    if (!textToSend) {
+      setInputMessage('');
+      setAttachedImage(null);
+    }
     setIsThinking(true);
 
     try {
-      const res = await fetch('/api/gemini/chat', {
+      const endpoint = currentImage ? '/api/vision/analyze' : '/api/gemini/chat';
+      const payload = currentImage
+        ? {
+            prompt: text,
+            imageBase64: currentImage.base64,
+            mimeType: currentImage.mimeType
+          }
+        : {
+            message: text,
+            autoRoute: providerConfig.autoRouting,
+            sourceChannel: shouldSpeak ? 'voice' : 'desktop'
+          };
+
+      const res = await fetch(endpoint, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ message: text, autoRoute: providerConfig.autoRouting })
+        body: JSON.stringify(payload)
       });
       const data = await res.json();
       const replyText = data.text || data.error || 'Operation completed.';
-      const aiMsg: ChatMessage = { 
-        role: 'assistant', 
-        text: replyText, 
+      const aiMsg: ChatMessage = {
+        role: 'assistant',
+        text: replyText,
         time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
         provider: data.provider,
-        job: data.job
+        job: data.job,
+        groundingUrls: data.groundingUrls || data.job?.groundingUrls
       };
       setMessages(prev => [...prev, aiMsg]);
       fetchJobs();
@@ -514,7 +609,8 @@ export default function App() {
         text: data.text || data.error || 'Hermes execution completed.', 
         time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
         provider: data.provider,
-        job: data.job
+        job: data.job,
+        groundingUrls: data.groundingUrls || data.job?.groundingUrls
       };
       setHermesMessages(prev => [...prev, aiMsg]);
       fetchJobs();
@@ -546,7 +642,8 @@ export default function App() {
         text: data.text || data.error || 'DeepAI Code completed.', 
         time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
         provider: data.provider,
-        job: data.job
+        job: data.job,
+        groundingUrls: data.groundingUrls || data.job?.groundingUrls
       };
       setDeepaiMessages(prev => [...prev, aiMsg]);
       fetchJobs();
@@ -610,7 +707,7 @@ export default function App() {
   };
 
   return (
-    <div className={`min-h-screen text-slate-100 flex flex-col font-sans selection:bg-cyan-500 selection:text-slate-950 transition-colors duration-300 ${isOverlayOnly ? 'bg-transparent pointer-events-none' : 'bg-slate-950'}`}>
+    <div className={`text-slate-100 flex flex-col font-sans selection:bg-cyan-500 selection:text-slate-950 transition-colors duration-300 ${isOverlayOnly ? 'min-h-screen bg-transparent pointer-events-none' : 'h-screen overflow-y-auto bg-slate-950'}`}>
       {/* Quick Return to Workspace Button in Overlay Mode */}
       {isOverlayOnly && (
         <button
@@ -655,6 +752,18 @@ export default function App() {
               className={`px-3.5 py-1.5 text-xs font-medium rounded-lg transition-all whitespace-nowrap shrink-0 flex items-center gap-1.5 ${activeTab === 'deepai' ? 'bg-emerald-500 text-slate-950 shadow-md font-semibold' : 'text-slate-400 hover:text-white hover:bg-slate-800/50'}`}
             >
               <Code className="w-3.5 h-3.5" /> DeepAI Code
+            </button>
+            <button 
+              onClick={() => setActiveTab('autonomy')}
+              className={`px-3.5 py-1.5 text-xs font-medium rounded-lg transition-all whitespace-nowrap shrink-0 flex items-center gap-1.5 ${activeTab === 'autonomy' ? 'bg-amber-400 text-slate-950 shadow-md font-semibold' : 'text-slate-400 hover:text-white hover:bg-slate-800/50'}`}
+            >
+              <Layers className="w-3.5 h-3.5" /> Autonomy
+            </button>
+            <button 
+              onClick={() => setActiveTab('channels')}
+              className={`px-3.5 py-1.5 text-xs font-medium rounded-lg transition-all whitespace-nowrap shrink-0 flex items-center gap-1.5 ${activeTab === 'channels' ? 'bg-sky-500 text-slate-950 shadow-md font-semibold' : 'text-slate-400 hover:text-white hover:bg-slate-800/50'}`}
+            >
+              <MessageSquare className="w-3.5 h-3.5" /> Channels
             </button>
             <button 
               onClick={() => setActiveTab('files')}
@@ -734,6 +843,8 @@ export default function App() {
           <button onClick={() => setActiveTab('command')} className={`px-3 py-1.5 text-xs rounded-lg whitespace-nowrap ${activeTab === 'command' ? 'bg-cyan-500 text-slate-950 font-semibold' : 'bg-slate-800 text-slate-300'}`}>Command</button>
           <button onClick={() => setActiveTab('hermes')} className={`px-3 py-1.5 text-xs rounded-lg whitespace-nowrap ${activeTab === 'hermes' ? 'bg-purple-500 text-slate-950 font-semibold' : 'bg-slate-800 text-slate-300'}`}>Hermes Agent</button>
           <button onClick={() => setActiveTab('deepai')} className={`px-3 py-1.5 text-xs rounded-lg whitespace-nowrap ${activeTab === 'deepai' ? 'bg-emerald-500 text-slate-950 font-semibold' : 'bg-slate-800 text-slate-300'}`}>DeepAI Code</button>
+          <button onClick={() => setActiveTab('autonomy')} className={`px-3 py-1.5 text-xs rounded-lg whitespace-nowrap ${activeTab === 'autonomy' ? 'bg-amber-400 text-slate-950 font-semibold' : 'bg-slate-800 text-slate-300'}`}>Autonomy</button>
+          <button onClick={() => setActiveTab('channels')} className={`px-3 py-1.5 text-xs rounded-lg whitespace-nowrap ${activeTab === 'channels' ? 'bg-sky-500 text-slate-950 font-semibold' : 'bg-slate-800 text-slate-300'}`}>Channels</button>
           <button onClick={() => setActiveTab('files')} className={`px-3 py-1.5 text-xs rounded-lg whitespace-nowrap ${activeTab === 'files' ? 'bg-cyan-500 text-slate-950 font-semibold' : 'bg-slate-800 text-slate-300'}`}>Files</button>
           <button onClick={() => setActiveTab('terminal')} className={`px-3 py-1.5 text-xs rounded-lg whitespace-nowrap ${activeTab === 'terminal' ? 'bg-cyan-500 text-slate-950 font-semibold' : 'bg-slate-800 text-slate-300'}`}>Terminal</button>
           <button onClick={() => setActiveTab('system')} className={`px-3 py-1.5 text-xs rounded-lg whitespace-nowrap ${activeTab === 'system' ? 'bg-cyan-500 text-slate-950 font-semibold' : 'bg-slate-800 text-slate-300'}`}>System</button>
@@ -799,26 +910,85 @@ export default function App() {
                         ? 'bg-cyan-500 text-slate-950 font-medium rounded-tr-none' 
                         : 'bg-slate-800/90 border border-slate-700/60 text-slate-100 rounded-tl-none font-mono whitespace-pre-wrap'
                     }`}>
+                      {msg.imagePreview && (
+                        <img
+                          src={msg.imagePreview}
+                          alt="Uploaded preview"
+                          className="max-h-56 rounded-xl mb-2.5 border border-slate-950/30 object-contain"
+                        />
+                      )}
                       {msg.text}
-                      {msg.role === 'assistant' && (msg.provider || msg.job) && (
-                        <div className="mt-2.5 pt-2 border-t border-slate-700/50 flex flex-wrap items-center gap-x-3 gap-y-1 text-[10px] text-cyan-400 font-mono">
-                          {msg.provider && (
-                            <span className="flex items-center gap-1">
-                              <Sparkles className="w-3 h-3 text-cyan-400" /> {msg.provider}
-                            </span>
+                      {msg.role === 'assistant' && (msg.provider || msg.job || (msg.groundingUrls && msg.groundingUrls.length > 0)) && (
+                        <div className="mt-2.5 pt-2 border-t border-slate-700/50 space-y-2 text-[10px] text-cyan-400 font-mono">
+                          <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                            {msg.provider && (
+                              <span className="flex items-center gap-1">
+                                <Sparkles className="w-3 h-3 text-cyan-400" /> {msg.provider}
+                              </span>
+                            )}
+                            {msg.job && (
+                              <>
+                                <span className="text-purple-300">Agent: {msg.job.assignedAgent}</span>
+                                <span className="text-emerald-300">Task: {msg.job.primaryCategory}</span>
+                                <span className="text-amber-300">Model: {msg.job.selectedModel}</span>
+                                {msg.job.subtasks && msg.job.subtasks.length > 1 && (
+                                  <span className="text-cyan-300">Split: {msg.job.subtasks.length} steps</span>
+                                )}
+                                {msg.job.durationMs !== undefined && (
+                                  <span className="text-slate-400 tabular-nums">{msg.job.durationMs}ms</span>
+                                )}
+                                {msg.job.steps && msg.job.steps.length > 0 && (
+                                  <button
+                                    type="button"
+                                    onClick={() => toggleTrace(`cmd-${index}`)}
+                                    className="text-cyan-300 hover:underline flex items-center gap-1"
+                                  >
+                                    <span>Execution Trace ({msg.job.steps.length})</span>
+                                    {expandedTraces[`cmd-${index}`] ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
+                                  </button>
+                                )}
+                              </>
+                            )}
+                          </div>
+
+                          {expandedTraces[`cmd-${index}`] && msg.job?.steps && msg.job.steps.length > 0 && (
+                            <div className="p-2.5 rounded-xl bg-slate-950/80 border border-slate-800 space-y-1.5 text-[11px]">
+                              {msg.job.steps.map((st, sIdx) => (
+                                <div key={sIdx} className="flex flex-col gap-0.5 border-b border-slate-800/60 pb-1 last:border-b-0 last:pb-0">
+                                  <div className="flex items-center justify-between gap-2 tabular-nums">
+                                    <span className="text-slate-200 font-semibold">
+                                      #{st.step} · {st.toolName || st.type}
+                                    </span>
+                                    <span className={
+                                      st.status === 'success' ? 'text-emerald-400' :
+                                      st.status === 'blocked' ? 'text-amber-400' : 'text-rose-400'
+                                    }>
+                                      {st.status.toUpperCase()} · {st.durationMs}ms
+                                    </span>
+                                  </div>
+                                  {st.argsSummary && <div className="text-slate-500 truncate">Args: {st.argsSummary}</div>}
+                                  {st.outputSummary && <div className="text-slate-400 truncate">Result: {st.outputSummary}</div>}
+                                </div>
+                              ))}
+                            </div>
                           )}
-                          {msg.job && (
-                            <>
-                              <span className="text-purple-300">Agent: {msg.job.assignedAgent}</span>
-                              <span className="text-emerald-300">Task: {msg.job.primaryCategory}</span>
-                              <span className="text-amber-300">Top Model: {msg.job.selectedModel}</span>
-                              {msg.job.subtasks && msg.job.subtasks.length > 1 && (
-                                <span className="text-cyan-300">Split: {msg.job.subtasks.length} steps</span>
-                              )}
-                              {msg.job.durationMs !== undefined && (
-                                <span className="text-slate-400">{msg.job.durationMs}ms</span>
-                              )}
-                            </>
+
+                          {msg.groundingUrls && msg.groundingUrls.length > 0 && (
+                            <div className="flex flex-wrap items-center gap-2 pt-1">
+                              <span className="text-slate-400">Sources:</span>
+                              {msg.groundingUrls.map((src, gIdx) => (
+                                <a
+                                  key={gIdx}
+                                  href={src.uri}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="text-sky-300 hover:underline flex items-center gap-1"
+                                >
+                                  <span>{src.title}</span>
+                                  <ExternalLink className="w-2.5 h-2.5" />
+                                </a>
+                              ))}
+                            </div>
                           )}
                         </div>
                       )}
@@ -836,13 +1006,49 @@ export default function App() {
                 <div ref={chatEndRef} />
               </div>
 
+              {attachedImage && (
+                <div className="px-4 py-2.5 bg-slate-950/90 border-t border-slate-800 flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-3">
+                    <img src={attachedImage.dataUrl} alt={attachedImage.name} className="w-12 h-12 rounded-lg object-cover border border-slate-700" />
+                    <div className="text-xs font-mono">
+                      <div className="text-slate-200">{attachedImage.name}</div>
+                      <div className="text-[11px] text-cyan-400">Vision Mode siap · kirim prompt atau langsung klik Send</div>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setAttachedImage(null)}
+                    className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800"
+                    title="Hapus lampiran gambar"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+              )}
+
               <div className="p-4 bg-slate-900 border-t border-slate-800 flex items-center gap-3">
+                <input
+                  ref={visionInputRef}
+                  type="file"
+                  accept="image/png,image/jpeg,image/webp"
+                  onChange={handleVisionFileSelect}
+                  className="hidden"
+                />
+                <button
+                  type="button"
+                  onClick={() => visionInputRef.current?.click()}
+                  className="p-3 rounded-xl bg-slate-950 border border-slate-800 hover:border-cyan-500/50 text-slate-300 hover:text-cyan-300 transition-colors"
+                  title="Lampirkan gambar / screenshot (PNG, JPEG, WEBP) atau Ctrl+V di kolom ketik"
+                >
+                  <Paperclip className="w-4 h-4" />
+                </button>
                 <input 
                   type="text"
                   value={inputMessage}
                   onChange={(e) => setInputMessage(e.target.value)}
+                  onPaste={handleVisionPaste}
                   onKeyDown={(e) => e.key === 'Enter' && handleSendMessage()}
-                  placeholder="Ketik perintah untuk Jarvis..."
+                  placeholder="Ketik perintah untuk ZERO, atau paste (Ctrl+V) screenshot untuk analisis Vision..."
                   className="flex-1 bg-slate-950 border border-slate-800 rounded-xl px-4 py-3 text-sm text-white focus:outline-none focus:border-cyan-500 transition-colors"
                 />
                 <button
@@ -1002,6 +1208,16 @@ export default function App() {
               </div>
             </div>
           </div>
+        )}
+
+        {/* TAB: AUTONOMY ENGINE (MEMORY, SCHEDULER, SKILLS) */}
+        {activeTab === 'autonomy' && (
+          <AutonomyHub onJobsUpdated={fetchJobs} />
+        )}
+
+        {/* TAB: OMNICHANNEL MESSAGING HUB (TELEGRAM & WHATSAPP) */}
+        {activeTab === 'channels' && (
+          <MessagingHub onJobsUpdated={fetchJobs} />
         )}
 
         {/* TAB 4: FILE WORKSPACE */}

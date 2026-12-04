@@ -75,6 +75,18 @@ Didukung oleh arsitektur AI multi-agen dengan **Automatic Failover Router**:
 - **Live Job Handler:** Melacak setiap eksekusi (`JOB-*`) lengkap dengan status, pembagian subtugas, model yang dipakai, dan latensi di tab Permissions & AI Router.
 - **Two-Way Voice (STT + TTS):** Mendengarkan perintah suara (*Speech Recognition* `id-ID`) untuk kontrol gerak avatar maupun tanya-jawab AI, lalu menjawab balik menggunakan suara (*Text-to-Speech*) yang tersinkronisasi dengan animasi `speaking` avatar.
 
+### 6. 💬 Omnichannel Messaging Hub (Telegram Bot API & WhatsApp Cloud API)
+- **Telegram Bot API (Long-Polling + Webhook):** Hubungkan bot dari `@BotFather` secara langsung dari desktop Windows tanpa perlu domain publik melalui *Long-Polling* lokal, lengkap dengan verifikasi `getMe`, allowlist Chat ID, perintah cepat (`/start`, `/status`, `/agent hermes`, `/agent code`), dukungan analisis foto/screenshot via Telegram, serta endpoint webhook.
+- **WhatsApp Business Cloud API (Meta Graph v21.0):** Integrasi resmi Meta Cloud API lengkap dengan verifikasi nomor bisnis, handshake webhook (`hub.verify_token`), validasi signature HMAC-SHA256 (`X-Hub-Signature-256`), dan allowlist nomor E.164.
+- **Live Console & AI Dispatch:** Kelola direktori percakapan terpadu, pantau riwayat pesan masuk/keluar beserta agen & model yang merespons, dan kirim pesan langsung atau via **ZERO Auto-Orchestrator** dari satu konsol.
+
+### 7. ⚡ Autonomy Engine (ReAct Tools, Cross-Channel Memory, Scheduler, Vision & Web Grounding)
+- **Autonomous ReAct Tool-Calling Engine:** Loop eksekusi multi-langkah mandiri (hingga 6 langkah) dengan dukungan native Gemini `FunctionDeclaration` maupun OpenAI `tools` di FreeLLMAPI, lengkap dengan **Execution Step Trace** yang dapat diperluas di Command Center.
+- **Persistent Cross-Channel Long-Term Memory:** Menyimpan preferensi pengguna, fakta proyek, catatan tugas, dan kontak secara persisten (`.zero_data/zero_store.json`) dengan pencarian vektor `gemini-embedding-2` + *lexical fallback*, lalu otomatis disuntikkan ke sesi Desktop, Voice, Telegram, WhatsApp, dan Scheduler.
+- **Proactive Task Scheduler:** Jadwalkan tugas berulang dengan interval menit, target agen pilihan, log eksekusi historis, dan pengiriman laporan otomatis ke Telegram atau WhatsApp.
+- **Multimodal Vision & Screenshot Analysis:** Paste (`Ctrl+V`) atau unggah gambar (`PNG`, `JPEG`, `WEBP`) di Command Center — atau kirim foto langsung lewat Telegram — untuk dianalisis secara visual menggunakan `gemini-4-hydrogen` / FreeLLMAPI Vision.
+- **Modular Skill Registry & Live Web Grounding:** Aktif/nonaktifkan modul skill secara granular (`workspace_files`, `safe_terminal`, `long_term_memory`, `web_search_grounding`, `url_inspector`, `channel_dispatch`) dengan proteksi SSRF untuk pembacaan URL publik dan sitasi Google Search grounding.
+
 ---
 
 ## 🛠️ Tech Stack

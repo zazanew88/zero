@@ -1,0 +1,734 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  Brain, Clock, Wrench, Search, Plus, Trash2, Play, Pause,
+  RefreshCw, CheckCircle2, AlertTriangle, Power
+} from 'lucide-react';
+
+type MemoryCategory = 'preference' | 'project_fact' | 'task_note' | 'contact';
+type MemorySourceChannel = 'desktop' | 'voice' | 'telegram' | 'whatsapp' | 'scheduler';
+type AgentOption = 'auto' | 'ZERO Core' | 'Hermes Agent' | 'DeepAI Code';
+
+interface MemoryItem {
+  id: string;
+  category: MemoryCategory;
+  content: string;
+  sourceChannel: MemorySourceChannel;
+  tags: string[];
+  hasVector?: boolean;
+  score?: number;
+  createdAt: string;
+  lastAccessedAt: string;
+}
+
+interface ScheduledTaskItem {
+  id: string;
+  name: string;
+  prompt: string;
+  intervalMinutes: number;
+  targetAgent: AgentOption;
+  notifyChannel: 'none' | 'telegram' | 'whatsapp';
+  notifyPeerId: string;
+  enabled: boolean;
+  lastRunAt: string | null;
+  nextRunAt: string;
+  lastStatus: 'idle' | 'running' | 'completed' | 'failed';
+  lastOutput: string | null;
+}
+
+interface SchedulerLogItem {
+  id: string;
+  taskId: string;
+  taskName: string;
+  status: 'completed' | 'failed';
+  outputSummary: string;
+  durationMs: number;
+  executedAt: string;
+}
+
+interface SkillItem {
+  id: string;
+  name: string;
+  description: string;
+  category: 'system' | 'memory' | 'web' | 'messaging';
+  permissionScope: 'read' | 'fileSystem' | 'terminalExecution' | 'network';
+  enabled: boolean;
+}
+
+interface AutonomyHubProps {
+  onJobsUpdated?: () => void;
+}
+
+export const AutonomyHub: React.FC<AutonomyHubProps> = ({ onJobsUpdated }) => {
+  const [subTab, setSubTab] = useState<'memory' | 'scheduler' | 'skills'>('memory');
+  const [loading, setLoading] = useState(true);
+  const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+
+  // Memory State
+  const [memories, setMemories] = useState<MemoryItem[]>([]);
+  const [memorySearch, setMemorySearch] = useState('');
+  const [categoryFilter, setCategoryFilter] = useState<'all' | MemoryCategory>('all');
+  const [newMemCategory, setNewMemCategory] = useState<MemoryCategory>('project_fact');
+  const [newMemContent, setNewMemContent] = useState('');
+  const [newMemTags, setNewMemTags] = useState('');
+  const [savingMemory, setSavingMemory] = useState(false);
+
+  // Scheduler State
+  const [tasks, setTasks] = useState<ScheduledTaskItem[]>([]);
+  const [logs, setLogs] = useState<SchedulerLogItem[]>([]);
+  const [taskName, setTaskName] = useState('');
+  const [taskPrompt, setTaskPrompt] = useState('');
+  const [taskInterval, setTaskInterval] = useState(60);
+  const [taskAgent, setTaskAgent] = useState<AgentOption>('auto');
+  const [taskNotifyChannel, setTaskNotifyChannel] = useState<'none' | 'telegram' | 'whatsapp'>('none');
+  const [taskNotifyPeerId, setTaskNotifyPeerId] = useState('');
+  const [creatingTask, setCreatingTask] = useState(false);
+  const [runningTaskId, setRunningTaskId] = useState<string | null>(null);
+
+  // Skills State
+  const [skills, setSkills] = useState<SkillItem[]>([]);
+  const [togglingSkillId, setTogglingSkillId] = useState<string | null>(null);
+
+  const loadAll = async (silent = false) => {
+    if (!silent) setLoading(true);
+    try {
+      const [memRes, schRes, skRes] = await Promise.all([
+        fetch('/api/memory'),
+        fetch('/api/scheduler/tasks'),
+        fetch('/api/skills')
+      ]);
+      const [memData, schData, skData] = await Promise.all([
+        memRes.json(),
+        schRes.json(),
+        skRes.json()
+      ]);
+      if (Array.isArray(memData.memories)) setMemories(memData.memories);
+      if (Array.isArray(schData.tasks)) setTasks(schData.tasks);
+      if (Array.isArray(schData.logs)) setLogs(schData.logs);
+      if (Array.isArray(skData.skills)) setSkills(skData.skills);
+    } catch {
+      setFeedback({ type: 'error', text: 'Gagal memuat data Autonomy Engine dari server.' });
+    } finally {
+      if (!silent) setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    loadAll();
+    const timer = setInterval(() => loadAll(true), 15000);
+    return () => clearInterval(timer);
+  }, []);
+
+  const handleSearchMemory = async (query: string) => {
+    setMemorySearch(query);
+    if (!query.trim()) {
+      await loadAll(true);
+      return;
+    }
+    try {
+      const res = await fetch('/api/memory/search', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ query, limit: 20 })
+      });
+      const data = await res.json();
+      if (Array.isArray(data.memories)) {
+        setMemories(data.memories);
+      }
+    } catch {
+      setFeedback({ type: 'error', text: 'Pencarian memori gagal.' });
+    }
+  };
+
+  const handleAddMemory = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newMemContent.trim()) return;
+    setSavingMemory(true);
+    setFeedback(null);
+    try {
+      const res = await fetch('/api/memory', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          category: newMemCategory,
+          content: newMemContent.trim(),
+          sourceChannel: 'desktop',
+          tags: newMemTags
+        })
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Gagal menyimpan memori.');
+      setNewMemContent('');
+      setNewMemTags('');
+      setFeedback({ type: 'success', text: 'Memori berhasil disimpan ke penyimpanan lintas kanal.' });
+      await loadAll(true);
+    } catch (err: any) {
+      setFeedback({ type: 'error', text: err.message });
+    } finally {
+      setSavingMemory(false);
+    }
+  };
+
+  const handleDeleteMemory = async (id: string) => {
+    try {
+      const res = await fetch(`/api/memory/${encodeURIComponent(id)}`, { method: 'DELETE' });
+      if (!res.ok) throw new Error('Gagal menghapus memori.');
+      setMemories((prev) => prev.filter((m) => m.id !== id));
+    } catch (err: any) {
+      setFeedback({ type: 'error', text: err.message });
+    }
+  };
+
+  const handleCreateTask = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!taskName.trim() || !taskPrompt.trim()) return;
+    setCreatingTask(true);
+    setFeedback(null);
+    try {
+      const res = await fetch('/api/scheduler/tasks', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: taskName.trim(),
+          prompt: taskPrompt.trim(),
+          intervalMinutes: taskInterval,
+          targetAgent: taskAgent,
+          notifyChannel: taskNotifyChannel,
+          notifyPeerId: taskNotifyPeerId.trim()
+        })
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Gagal membuat jadwal tugas.');
+      setTaskName('');
+      setTaskPrompt('');
+      setFeedback({ type: 'success', text: `Tugas proaktif "${data.task?.name}" aktif.` });
+      await loadAll(true);
+    } catch (err: any) {
+      setFeedback({ type: 'error', text: err.message });
+    } finally {
+      setCreatingTask(false);
+    }
+  };
+
+  const handleToggleTask = async (task: ScheduledTaskItem) => {
+    try {
+      const res = await fetch(`/api/scheduler/tasks/${encodeURIComponent(task.id)}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ enabled: !task.enabled })
+      });
+      if (!res.ok) throw new Error('Gagal memperbarui status jadwal.');
+      await loadAll(true);
+    } catch (err: any) {
+      setFeedback({ type: 'error', text: err.message });
+    }
+  };
+
+  const handleRunTaskNow = async (task: ScheduledTaskItem) => {
+    setRunningTaskId(task.id);
+    setFeedback(null);
+    try {
+      const res = await fetch(`/api/scheduler/tasks/${encodeURIComponent(task.id)}/run`, { method: 'POST' });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Gagal menjalankan tugas.');
+      setFeedback({ type: 'success', text: `Tugas "${task.name}" selesai dijalankan.` });
+      await loadAll(true);
+      onJobsUpdated?.();
+    } catch (err: any) {
+      setFeedback({ type: 'error', text: err.message });
+    } finally {
+      setRunningTaskId(null);
+    }
+  };
+
+  const handleDeleteTask = async (id: string) => {
+    try {
+      const res = await fetch(`/api/scheduler/tasks/${encodeURIComponent(id)}`, { method: 'DELETE' });
+      if (!res.ok) throw new Error('Gagal menghapus jadwal.');
+      setTasks((prev) => prev.filter((t) => t.id !== id));
+    } catch (err: any) {
+      setFeedback({ type: 'error', text: err.message });
+    }
+  };
+
+  const handleToggleSkill = async (skill: SkillItem) => {
+    setTogglingSkillId(skill.id);
+    setFeedback(null);
+    try {
+      const res = await fetch(`/api/skills/${encodeURIComponent(skill.id)}/toggle`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ enabled: !skill.enabled })
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Gagal mengubah skill.');
+      if (Array.isArray(data.skills)) setSkills(data.skills);
+    } catch (err: any) {
+      setFeedback({ type: 'error', text: err.message });
+    } finally {
+      setTogglingSkillId(null);
+    }
+  };
+
+  const filteredMemories = useMemo(() => {
+    if (categoryFilter === 'all') return memories;
+    return memories.filter((m) => m.category === categoryFilter);
+  }, [memories, categoryFilter]);
+
+  const activeTaskCount = useMemo(() => tasks.filter((t) => t.enabled).length, [tasks]);
+  const enabledSkillCount = useMemo(() => skills.filter((s) => s.enabled).length, [skills]);
+
+  return (
+    <div className="flex-1 flex flex-col gap-6">
+      {/* Header & Summary Strip */}
+      <div className="rounded-2xl bg-slate-900/70 border border-slate-800 p-6 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+        <div className="space-y-1">
+          <h2 className="text-xl font-bold tracking-tight text-white">Autonomy Engine</h2>
+          <p className="text-xs text-slate-400">
+            Kelola memori jangka panjang lintas kanal, penjadwalan tugas proaktif, dan registri tool otonom ZERO OS.
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-4 text-xs font-mono text-slate-300 tabular-nums">
+          <span>
+            <strong className="text-cyan-400">{memories.length}</strong> Memori
+          </span>
+          <span className="text-slate-700">·</span>
+          <span>
+            <strong className="text-emerald-400">{activeTaskCount}</strong>/{tasks.length} Jadwal Aktif
+          </span>
+          <span className="text-slate-700">·</span>
+          <span>
+            <strong className="text-purple-400">{enabledSkillCount}</strong>/{skills.length} Skills Aktif
+          </span>
+          <button
+            onClick={() => loadAll()}
+            className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 flex items-center gap-1.5 transition-colors"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+            <span>Refresh</span>
+          </button>
+        </div>
+      </div>
+
+      {feedback && (
+        <div
+          className={`px-4 py-3 rounded-xl border text-xs font-mono flex items-center justify-between gap-3 ${
+            feedback.type === 'success'
+              ? 'bg-emerald-500/10 border-emerald-500/40 text-emerald-300'
+              : 'bg-rose-500/10 border-rose-500/40 text-rose-300'
+          }`}
+        >
+          <div className="flex items-center gap-2">
+            {feedback.type === 'success' ? <CheckCircle2 className="w-4 h-4" /> : <AlertTriangle className="w-4 h-4" />}
+            <span>{feedback.text}</span>
+          </div>
+          <button onClick={() => setFeedback(null)} className="text-slate-400 hover:text-white">
+            Tutup
+          </button>
+        </div>
+      )}
+
+      {/* Sub-navigation */}
+      <div className="flex items-center gap-2 border-b border-slate-800 pb-3">
+        <button
+          onClick={() => setSubTab('memory')}
+          className={`px-4 py-2 rounded-xl text-xs font-semibold flex items-center gap-2 transition-colors ${
+            subTab === 'memory'
+              ? 'bg-cyan-500 text-slate-950'
+              : 'bg-slate-900 text-slate-400 border border-slate-800 hover:text-white'
+          }`}
+        >
+          <Brain className="w-3.5 h-3.5" />
+          <span>Long-Term Memory</span>
+        </button>
+        <button
+          onClick={() => setSubTab('scheduler')}
+          className={`px-4 py-2 rounded-xl text-xs font-semibold flex items-center gap-2 transition-colors ${
+            subTab === 'scheduler'
+              ? 'bg-cyan-500 text-slate-950'
+              : 'bg-slate-900 text-slate-400 border border-slate-800 hover:text-white'
+          }`}
+        >
+          <Clock className="w-3.5 h-3.5" />
+          <span>Proactive Scheduler</span>
+        </button>
+        <button
+          onClick={() => setSubTab('skills')}
+          className={`px-4 py-2 rounded-xl text-xs font-semibold flex items-center gap-2 transition-colors ${
+            subTab === 'skills'
+              ? 'bg-cyan-500 text-slate-950'
+              : 'bg-slate-900 text-slate-400 border border-slate-800 hover:text-white'
+          }`}
+        >
+          <Wrench className="w-3.5 h-3.5" />
+          <span>Skill & Tool Registry</span>
+        </button>
+      </div>
+
+      {/* SUB-TAB 1: LONG-TERM MEMORY */}
+      {subTab === 'memory' && (
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+          <form onSubmit={handleAddMemory} className="rounded-2xl bg-slate-900/70 border border-slate-800 p-5 space-y-4 h-fit">
+            <h3 className="text-sm font-bold text-white flex items-center gap-2">
+              <Plus className="w-4 h-4 text-cyan-400" />
+              <span>Simpan Memori Baru</span>
+            </h3>
+
+            <div className="space-y-1.5">
+              <label className="block text-xs font-mono text-slate-400">Kategori</label>
+              <select
+                value={newMemCategory}
+                onChange={(e) => setNewMemCategory(e.target.value as MemoryCategory)}
+                className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-cyan-500"
+              >
+                <option value="project_fact">Project Fact</option>
+                <option value="preference">User Preference</option>
+                <option value="task_note">Task Note</option>
+                <option value="contact">Contact Info</option>
+              </select>
+            </div>
+
+            <div className="space-y-1.5">
+              <label className="block text-xs font-mono text-slate-400">Isi Memori</label>
+              <textarea
+                rows={4}
+                value={newMemContent}
+                onChange={(e) => setNewMemContent(e.target.value)}
+                placeholder="Contoh: Selalu gunakan bahasa Indonesia saat mengirim laporan Telegram."
+                className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-cyan-500 resize-none"
+              />
+            </div>
+
+            <div className="space-y-1.5">
+              <label className="block text-xs font-mono text-slate-400">Tag (pisahkan dengan koma)</label>
+              <input
+                type="text"
+                value={newMemTags}
+                onChange={(e) => setNewMemTags(e.target.value)}
+                placeholder="telegram, gaya-bahasa"
+                className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-cyan-500"
+              />
+            </div>
+
+            <button
+              type="submit"
+              disabled={savingMemory || !newMemContent.trim()}
+              className="w-full py-2.5 bg-cyan-500 hover:bg-cyan-400 disabled:opacity-50 text-slate-950 text-xs font-semibold rounded-xl transition-colors"
+            >
+              {savingMemory ? 'Menyimpan...' : 'Simpan Memori'}
+            </button>
+          </form>
+
+          <div className="lg:col-span-2 rounded-2xl bg-slate-900/70 border border-slate-800 p-5 flex flex-col gap-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="relative flex-1">
+                <Search className="w-3.5 h-3.5 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={memorySearch}
+                  onChange={(e) => handleSearchMemory(e.target.value)}
+                  placeholder="Cari memori semantik atau kata kunci..."
+                  className="w-full bg-slate-950 border border-slate-800 rounded-xl pl-9 pr-3 py-2 text-xs text-white focus:outline-none focus:border-cyan-500"
+                />
+              </div>
+
+              <select
+                value={categoryFilter}
+                onChange={(e) => setCategoryFilter(e.target.value as any)}
+                className="bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-xs text-slate-300 focus:outline-none focus:border-cyan-500"
+              >
+                <option value="all">Semua Kategori</option>
+                <option value="preference">Preference</option>
+                <option value="project_fact">Project Fact</option>
+                <option value="task_note">Task Note</option>
+                <option value="contact">Contact</option>
+              </select>
+            </div>
+
+            {loading ? (
+              <div className="py-12 text-center text-xs font-mono text-slate-500">Memuat bank memori...</div>
+            ) : filteredMemories.length === 0 ? (
+              <div className="py-12 text-center text-xs font-mono text-slate-500 border border-dashed border-slate-800 rounded-xl">
+                Belum ada memori tersimpan. ZERO juga otomatis menyimpan memori baru saat Anda memintanya lewat chat, voice, Telegram, atau WhatsApp.
+              </div>
+            ) : (
+              <div className="space-y-2.5 max-h-[520px] overflow-y-auto pr-1">
+                {filteredMemories.map((mem) => (
+                  <div
+                    key={mem.id}
+                    className="p-4 rounded-xl bg-slate-950/70 border border-slate-800 flex items-start justify-between gap-4"
+                  >
+                    <div className="space-y-1.5 min-w-0">
+                      <p className="text-sm text-slate-100 leading-relaxed">{mem.content}</p>
+                      <div className="text-[11px] font-mono text-slate-400 flex flex-wrap items-center gap-x-2 gap-y-1 tabular-nums">
+                        <span className="text-cyan-400">{mem.category}</span>
+                        <span>·</span>
+                        <span>via {mem.sourceChannel}</span>
+                        <span>·</span>
+                        <span>{mem.hasVector ? 'Vector+Lexical' : 'Lexical'}</span>
+                        {mem.tags.length > 0 && (
+                          <>
+                            <span>·</span>
+                            <span className="text-slate-300">{mem.tags.join(', ')}</span>
+                          </>
+                        )}
+                        <span>·</span>
+                        <span>{new Date(mem.createdAt).toLocaleString()}</span>
+                      </div>
+                    </div>
+                    <button
+                      onClick={() => handleDeleteMemory(mem.id)}
+                      className="p-2 text-slate-500 hover:text-rose-400 rounded-lg hover:bg-slate-900 transition-colors shrink-0"
+                      title="Hapus memori"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* SUB-TAB 2: PROACTIVE SCHEDULER */}
+      {subTab === 'scheduler' && (
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+          <form onSubmit={handleCreateTask} className="rounded-2xl bg-slate-900/70 border border-slate-800 p-5 space-y-4 h-fit">
+            <h3 className="text-sm font-bold text-white flex items-center gap-2">
+              <Clock className="w-4 h-4 text-cyan-400" />
+              <span>Buat Tugas Proaktif</span>
+            </h3>
+
+            <div className="space-y-1.5">
+              <label className="block text-xs font-mono text-slate-400">Nama Tugas</label>
+              <input
+                type="text"
+                value={taskName}
+                onChange={(e) => setTaskName(e.target.value)}
+                placeholder="Ringkasan Berita AI Harian"
+                className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-cyan-500"
+              />
+            </div>
+
+            <div className="space-y-1.5">
+              <label className="block text-xs font-mono text-slate-400">Instruksi Prompt</label>
+              <textarea
+                rows={4}
+                value={taskPrompt}
+                onChange={(e) => setTaskPrompt(e.target.value)}
+                placeholder="Periksa file workspace terbaru lalu buat ringkasan status proyek singkat."
+                className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-cyan-500 resize-none"
+              />
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <div className="space-y-1.5">
+                <label className="block text-xs font-mono text-slate-400">Interval (Menit)</label>
+                <input
+                  type="number"
+                  min={1}
+                  max={10080}
+                  value={taskInterval}
+                  onChange={(e) => setTaskInterval(Number(e.target.value) || 60)}
+                  className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-xs text-white tabular-nums focus:outline-none focus:border-cyan-500"
+                />
+              </div>
+              <div className="space-y-1.5">
+                <label className="block text-xs font-mono text-slate-400">Target Agen</label>
+                <select
+                  value={taskAgent}
+                  onChange={(e) => setTaskAgent(e.target.value as AgentOption)}
+                  className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-cyan-500"
+                >
+                  <option value="auto">Auto Router</option>
+                  <option value="ZERO Core">ZERO Core</option>
+                  <option value="Hermes Agent">Hermes Agent</option>
+                  <option value="DeepAI Code">DeepAI Code</option>
+                </select>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <div className="space-y-1.5">
+                <label className="block text-xs font-mono text-slate-400">Kirim Hasil Ke</label>
+                <select
+                  value={taskNotifyChannel}
+                  onChange={(e) => setTaskNotifyChannel(e.target.value as any)}
+                  className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-cyan-500"
+                >
+                  <option value="none">Log Lokal Saja</option>
+                  <option value="telegram">Telegram</option>
+                  <option value="whatsapp">WhatsApp</option>
+                </select>
+              </div>
+              <div className="space-y-1.5">
+                <label className="block text-xs font-mono text-slate-400">Chat ID / No. WA</label>
+                <input
+                  type="text"
+                  value={taskNotifyPeerId}
+                  onChange={(e) => setTaskNotifyPeerId(e.target.value)}
+                  disabled={taskNotifyChannel === 'none'}
+                  placeholder={taskNotifyChannel === 'telegram' ? '123456789' : '628123456789'}
+                  className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-xs text-white disabled:opacity-40 focus:outline-none focus:border-cyan-500"
+                />
+              </div>
+            </div>
+
+            <button
+              type="submit"
+              disabled={creatingTask || !taskName.trim() || !taskPrompt.trim()}
+              className="w-full py-2.5 bg-cyan-500 hover:bg-cyan-400 disabled:opacity-50 text-slate-950 text-xs font-semibold rounded-xl transition-colors"
+            >
+              {creatingTask ? 'Membuat Jadwal...' : 'Aktifkan Jadwal'}
+            </button>
+          </form>
+
+          <div className="lg:col-span-2 flex flex-col gap-5">
+            <div className="rounded-2xl bg-slate-900/70 border border-slate-800 p-5 space-y-3">
+              <h3 className="text-sm font-bold text-white">Daftar Jadwal Aktif & Standby</h3>
+              {tasks.length === 0 ? (
+                <div className="py-10 text-center text-xs font-mono text-slate-500 border border-dashed border-slate-800 rounded-xl">
+                  Belum ada tugas terjadwal. Buat tugas proaktif agar ZERO bekerja otomatis di latar belakang.
+                </div>
+              ) : (
+                <div className="space-y-2.5">
+                  {tasks.map((task) => (
+                    <div
+                      key={task.id}
+                      className="p-4 rounded-xl bg-slate-950/70 border border-slate-800 flex flex-col gap-2"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="space-y-0.5">
+                          <div className="text-sm font-semibold text-white">{task.name}</div>
+                          <div className="text-[11px] font-mono text-slate-400 flex flex-wrap items-center gap-2 tabular-nums">
+                            <span className={task.enabled ? 'text-emerald-400' : 'text-slate-500'}>
+                              {task.enabled ? 'AKTIF' : 'DIJEDA'}
+                            </span>
+                            <span>·</span>
+                            <span>Setiap {task.intervalMinutes} menit</span>
+                            <span>·</span>
+                            <span>{task.targetAgent}</span>
+                            {task.notifyChannel !== 'none' && (
+                              <>
+                                <span>·</span>
+                                <span className="text-sky-400">
+                                  Notif {task.notifyChannel} ({task.notifyPeerId})
+                                </span>
+                              </>
+                            )}
+                            <span>·</span>
+                            <span>Status: {task.lastStatus}</span>
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            onClick={() => handleRunTaskNow(task)}
+                            disabled={runningTaskId === task.id}
+                            className="px-3 py-1.5 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/40 text-cyan-300 text-xs font-mono flex items-center gap-1.5 transition-colors"
+                          >
+                            <Play className="w-3 h-3" />
+                            <span>{runningTaskId === task.id ? 'Running...' : 'Run Now'}</span>
+                          </button>
+                          <button
+                            onClick={() => handleToggleTask(task)}
+                            className="p-2 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-300 transition-colors"
+                            title={task.enabled ? 'Jeda jadwal' : 'Aktifkan jadwal'}
+                          >
+                            {task.enabled ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
+                          </button>
+                          <button
+                            onClick={() => handleDeleteTask(task.id)}
+                            className="p-2 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-400 hover:text-rose-400 transition-colors"
+                            title="Hapus jadwal"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                      <p className="text-xs text-slate-300 font-mono">{task.prompt}</p>
+                      {task.lastOutput && (
+                        <div className="pt-2 border-t border-slate-800/80 text-xs text-slate-400 font-mono line-clamp-2">
+                          Hasil terakhir: {task.lastOutput}
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div className="rounded-2xl bg-slate-900/70 border border-slate-800 p-5 space-y-3">
+              <h3 className="text-sm font-bold text-white">Riwayat Eksekusi Proaktif</h3>
+              {logs.length === 0 ? (
+                <p className="text-xs font-mono text-slate-500">Belum ada eksekusi terjadwal.</p>
+              ) : (
+                <div className="space-y-2 max-h-64 overflow-y-auto pr-1">
+                  {logs.slice(0, 15).map((log) => (
+                    <div
+                      key={log.id}
+                      className="p-3 rounded-xl bg-slate-950/70 border border-slate-800 flex flex-col gap-1 text-xs font-mono tabular-nums"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-white font-semibold">{log.taskName}</span>
+                        <span className={log.status === 'completed' ? 'text-emerald-400' : 'text-rose-400'}>
+                          {log.status.toUpperCase()} · {log.durationMs}ms · {new Date(log.executedAt).toLocaleTimeString()}
+                        </span>
+                      </div>
+                      <p className="text-slate-400 truncate">{log.outputSummary}</p>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* SUB-TAB 3: SKILL & TOOL REGISTRY */}
+      {subTab === 'skills' && (
+        <div className="rounded-2xl bg-slate-900/70 border border-slate-800 p-6 space-y-4">
+          <div className="space-y-1">
+            <h3 className="text-sm font-bold text-white">Modular Skill & Tool Registry</h3>
+            <p className="text-xs text-slate-400">
+              Aktifkan atau nonaktifkan modul kemampuan otonom ZERO OS. Setiap skill tetap dibatasi oleh kebijakan izin di tab Permissions.
+            </p>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            {skills.map((skill) => (
+              <div
+                key={skill.id}
+                className="p-4 rounded-xl bg-slate-950/70 border border-slate-800 flex items-start justify-between gap-4"
+              >
+                <div className="space-y-1.5">
+                  <div className="text-sm font-semibold text-white">{skill.name}</div>
+                  <p className="text-xs text-slate-400 leading-relaxed">{skill.description}</p>
+                  <div className="text-[11px] font-mono text-slate-500 flex items-center gap-2">
+                    <span className="text-cyan-400">{skill.category}</span>
+                    <span>·</span>
+                    <span>Scope: {skill.permissionScope}</span>
+                  </div>
+                </div>
+
+                <button
+                  onClick={() => handleToggleSkill(skill)}
+                  disabled={togglingSkillId === skill.id}
+                  className={`px-3.5 py-2 rounded-xl text-xs font-mono font-semibold border flex items-center gap-1.5 shrink-0 transition-colors ${
+                    skill.enabled
+                      ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300 hover:bg-emerald-500/25'
+                      : 'bg-slate-900 border-slate-700 text-slate-400 hover:text-white'
+                  }`}
+                >
+                  <Power className="w-3.5 h-3.5" />
+                  <span>{skill.enabled ? 'ENABLED' : 'DISABLED'}</span>
+                </button>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};
