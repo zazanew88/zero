@@ -27,6 +27,13 @@ import {
   uninstallHermesPiggybackLocally,
   startHermesLogWatcherNode
 } from './server/hermesBridge';
+import {
+  loadAllGovernanceDocs,
+  saveGovernanceDoc,
+  resetGovernanceDoc,
+  buildDynamicAgentInstruction,
+  GovernanceDocId
+} from './server/governance';
 
 const execAsync = promisify(exec);
 const __dirname = path.resolve();
@@ -1261,24 +1268,33 @@ async function startServer() {
     category: TaskCategory,
     memories: Array<MemoryEntry & { score: number }> = []
   ): string {
-    const memoryBlock =
-      memories.length > 0
-        ? `\n\n[PERSISTENT LONG-TERM MEMORY CONTEXT]\n` +
-          memories.map((m) => `- (${m.category} | via ${m.sourceChannel}) ${m.content}`).join('\n')
-        : '';
+    try {
+      return buildDynamicAgentInstruction({
+        agent,
+        category,
+        memories
+      });
+    } catch (err: any) {
+      console.warn('[Governance] Fallback to default instruction due to error:', err.message);
+      const memoryBlock =
+        memories.length > 0
+          ? `\n\n[PERSISTENT LONG-TERM MEMORY CONTEXT]\n` +
+            memories.map((m) => `- (${m.category} | via ${m.sourceChannel}) ${m.content}`).join('\n')
+          : '';
 
-    const autonomyDirective =
-      `\n\n[AUTONOMOUS CAPABILITIES]\n` +
-      `You have live ReAct tools for workspace files, safe terminal commands, persistent memory (save_memory/search_memory), public URL inspection, web grounding, and channel notifications. ` +
-      `When the user asks to inspect/edit workspace files, run scripts, remember preferences/facts, or check live web pages, USE the appropriate tools autonomously before answering. Reply cleanly in the user's language (Indonesian or English).`;
+      const autonomyDirective =
+        `\n\n[AUTONOMOUS CAPABILITIES]\n` +
+        `You have live ReAct tools for workspace files, safe terminal commands, persistent memory (save_memory/search_memory), public URL inspection, web grounding, and channel notifications. ` +
+        `When the user asks to inspect/edit workspace files, run scripts, remember preferences/facts, or check live web pages, USE the appropriate tools autonomously before answering. Reply cleanly in the user's language (Indonesian or English).`;
 
-    if (agent === 'DeepAI Code') {
-      return `You are DeepAI Code Assistant inside ZERO OS, specialized in pristine production-grade source code, debugging, and refactoring (${category}).${autonomyDirective}${memoryBlock}`;
+      if (agent === 'DeepAI Code') {
+        return `You are DeepAI Code Assistant inside ZERO OS, specialized in pristine production-grade source code, debugging, and refactoring (${category}).${autonomyDirective}${memoryBlock}`;
+      }
+      if (agent === 'Hermes Agent') {
+        return `You are Hermes Agent (Nous Hermes 3 architecture) inside ZERO OS, specialized in autonomous multi-step reasoning, architectural decomposition, and engineering decisions (${category}).${autonomyDirective}${memoryBlock}`;
+      }
+      return `You are ZERO, an elite autonomous personal AI laptop & desktop companion with floating avatar integration, two-way voice, multimodal vision, cross-channel memory, and system tools (${category}).${autonomyDirective}${memoryBlock}`;
     }
-    if (agent === 'Hermes Agent') {
-      return `You are Hermes Agent (Nous Hermes 3 architecture) inside ZERO OS, specialized in autonomous multi-step reasoning, architectural decomposition, and engineering decisions (${category}).${autonomyDirective}${memoryBlock}`;
-    }
-    return `You are ZERO, an elite autonomous personal AI laptop & desktop companion with floating avatar integration, two-way voice, multimodal vision, cross-channel memory, and system tools (${category}).${autonomyDirective}${memoryBlock}`;
   }
 
   async function runOrchestratedJob(
@@ -3843,6 +3859,46 @@ async function startServer() {
     skill.enabled = typeof req.body?.enabled === 'boolean' ? req.body.enabled : !skill.enabled;
     saveStore();
     res.json({ success: true, skill, skills: store.skills });
+  });
+
+  // 14. Governance & Persona Routes (soul.md, agent.md, skill.md)
+  app.get('/api/governance', (_req, res) => {
+    try {
+      const docs = loadAllGovernanceDocs();
+      res.json({ success: true, docs });
+    } catch (err: any) {
+      res.status(500).json({ error: err.message || 'Gagal memuat dokumen governance.' });
+    }
+  });
+
+  app.post('/api/governance/:id', (req, res) => {
+    try {
+      const id = req.params.id as GovernanceDocId;
+      if (id !== 'soul' && id !== 'agent' && id !== 'skill') {
+        return res.status(400).json({ error: 'ID dokumen governance tidak valid (harus soul, agent, atau skill).' });
+      }
+      const { content } = req.body || {};
+      if (typeof content !== 'string') {
+        return res.status(400).json({ error: 'Konten dokumen wajib diisi.' });
+      }
+      const updated = saveGovernanceDoc(id, content);
+      res.json({ success: true, doc: updated });
+    } catch (err: any) {
+      res.status(500).json({ error: err.message || 'Gagal menyimpan dokumen governance.' });
+    }
+  });
+
+  app.post('/api/governance/:id/reset', (req, res) => {
+    try {
+      const id = req.params.id as GovernanceDocId;
+      if (id !== 'soul' && id !== 'agent' && id !== 'skill') {
+        return res.status(400).json({ error: 'ID dokumen governance tidak valid.' });
+      }
+      const reset = resetGovernanceDoc(id);
+      res.json({ success: true, doc: reset });
+    } catch (err: any) {
+      res.status(500).json({ error: err.message || 'Gagal mereset dokumen governance.' });
+    }
   });
 
   // Serve built static assets in production, or mount Vite dev middleware in development

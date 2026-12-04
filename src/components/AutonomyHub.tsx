@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   Brain, Clock, Wrench, Search, Plus, Trash2, Play, Pause,
-  RefreshCw, CheckCircle2, AlertTriangle, Power
+  RefreshCw, CheckCircle2, AlertTriangle, Power, Sparkles, FileText, RotateCcw, Save
 } from 'lucide-react';
 
 type MemoryCategory = 'preference' | 'project_fact' | 'task_note' | 'contact';
@@ -61,12 +61,22 @@ interface SkillItem {
   enabled: boolean;
 }
 
+interface GovernanceDocItem {
+  id: 'soul' | 'agent' | 'skill';
+  filename: string;
+  title: string;
+  description: string;
+  content: string;
+  updatedAt: string;
+  byteSize: number;
+}
+
 interface AutonomyHubProps {
   onJobsUpdated?: () => void;
 }
 
 export const AutonomyHub: React.FC<AutonomyHubProps> = ({ onJobsUpdated }) => {
-  const [subTab, setSubTab] = useState<'memory' | 'scheduler' | 'skills'>('memory');
+  const [subTab, setSubTab] = useState<'memory' | 'scheduler' | 'skills' | 'persona'>('memory');
   const [loading, setLoading] = useState(true);
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
@@ -100,20 +110,29 @@ export const AutonomyHub: React.FC<AutonomyHubProps> = ({ onJobsUpdated }) => {
   const [skills, setSkills] = useState<SkillItem[]>([]);
   const [togglingSkillId, setTogglingSkillId] = useState<string | null>(null);
 
+  // Persona & Governance State (soul.md, agent.md, skill.md)
+  const [governanceDocs, setGovernanceDocs] = useState<Record<'soul' | 'agent' | 'skill', GovernanceDocItem> | null>(null);
+  const [activeDocId, setActiveDocId] = useState<'soul' | 'agent' | 'skill'>('soul');
+  const [docDraft, setDocDraft] = useState('');
+  const [savingDoc, setSavingDoc] = useState(false);
+  const [resettingDoc, setResettingDoc] = useState(false);
+
   const loadAll = async (silent = false) => {
     if (!silent) setLoading(true);
     try {
-      const [memRes, schRes, skRes, chRes] = await Promise.all([
+      const [memRes, schRes, skRes, chRes, govRes] = await Promise.all([
         fetch('/api/memory'),
         fetch('/api/scheduler/tasks'),
         fetch('/api/skills'),
-        fetch('/api/channels/status')
+        fetch('/api/channels/status'),
+        fetch('/api/governance')
       ]);
-      const [memData, schData, skData, chData] = await Promise.all([
+      const [memData, schData, skData, chData, govData] = await Promise.all([
         memRes.json(),
         schRes.json(),
         skRes.json(),
-        chRes.json()
+        chRes.json(),
+        govRes.json()
       ]);
       if (Array.isArray(memData.memories)) setMemories(memData.memories);
       if (Array.isArray(schData.tasks)) setTasks(schData.tasks);
@@ -124,6 +143,10 @@ export const AutonomyHub: React.FC<AutonomyHubProps> = ({ onJobsUpdated }) => {
           telegram: Array.isArray(chData.sessions.telegram) ? chData.sessions.telegram : [],
           whatsapp: Array.isArray(chData.sessions.whatsapp) ? chData.sessions.whatsapp : []
         });
+      }
+      if (govData?.docs) {
+        setGovernanceDocs(govData.docs);
+        setDocDraft((prev) => (prev ? prev : govData.docs[activeDocId]?.content || ''));
       }
     } catch {
       setFeedback({ type: 'error', text: 'Gagal memuat data Autonomy Engine dari server.' });
@@ -290,6 +313,63 @@ export const AutonomyHub: React.FC<AutonomyHubProps> = ({ onJobsUpdated }) => {
     }
   };
 
+  const handleSwitchDoc = (id: 'soul' | 'agent' | 'skill') => {
+    setActiveDocId(id);
+    if (governanceDocs) {
+      setDocDraft(governanceDocs[id]?.content || '');
+    }
+  };
+
+  const handleSaveDoc = async () => {
+    setSavingDoc(true);
+    setFeedback(null);
+    try {
+      const res = await fetch(`/api/governance/${activeDocId}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ content: docDraft })
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Gagal menyimpan dokumen.');
+      if (data.doc) {
+        setGovernanceDocs((prev) => (prev ? { ...prev, [activeDocId]: data.doc } : null));
+        setFeedback({
+          type: 'success',
+          text: `File persona/${data.doc.filename} berhasil disimpan dan langsung aktif dipatuhi seluruh agen AI ZERO!`
+        });
+      }
+    } catch (err: any) {
+      setFeedback({ type: 'error', text: err.message });
+    } finally {
+      setSavingDoc(false);
+    }
+  };
+
+  const handleResetDoc = async () => {
+    if (!window.confirm(`Yakin ingin mereset persona/${activeDocId}.md ke template bawaan asli?`)) {
+      return;
+    }
+    setResettingDoc(true);
+    setFeedback(null);
+    try {
+      const res = await fetch(`/api/governance/${activeDocId}/reset`, { method: 'POST' });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Gagal mereset dokumen.');
+      if (data.doc) {
+        setGovernanceDocs((prev) => (prev ? { ...prev, [activeDocId]: data.doc } : null));
+        setDocDraft(data.doc.content);
+        setFeedback({
+          type: 'success',
+          text: `File persona/${data.doc.filename} telah direset ke template bawaan.`
+        });
+      }
+    } catch (err: any) {
+      setFeedback({ type: 'error', text: err.message });
+    } finally {
+      setResettingDoc(false);
+    }
+  };
+
   const filteredMemories = useMemo(() => {
     if (categoryFilter === 'all') return memories;
     return memories.filter((m) => m.category === categoryFilter);
@@ -383,6 +463,22 @@ export const AutonomyHub: React.FC<AutonomyHubProps> = ({ onJobsUpdated }) => {
         >
           <Wrench className="w-3.5 h-3.5" />
           <span>Skill & Tool Registry</span>
+        </button>
+        <button
+          onClick={() => {
+            setSubTab('persona');
+            if (governanceDocs) {
+              setDocDraft(governanceDocs[activeDocId]?.content || '');
+            }
+          }}
+          className={`px-4 py-2 rounded-xl text-xs font-semibold flex items-center gap-2 transition-colors ${
+            subTab === 'persona'
+              ? 'bg-amber-400 text-slate-950 font-bold shadow-md'
+              : 'bg-slate-900 text-slate-400 border border-slate-800 hover:text-white'
+          }`}
+        >
+          <Sparkles className="w-3.5 h-3.5 text-amber-500" />
+          <span>Persona & Soul (soul / agent / skill)</span>
         </button>
       </div>
 
@@ -768,6 +864,125 @@ export const AutonomyHub: React.FC<AutonomyHubProps> = ({ onJobsUpdated }) => {
                 </button>
               </div>
             ))}
+          </div>
+        </div>
+      )}
+
+      {/* SUB-TAB 4: PERSONA & SOUL GOVERNANCE */}
+      {subTab === 'persona' && (
+        <div className="flex flex-col gap-5">
+          {/* Header Info */}
+          <div className="p-4 rounded-xl bg-slate-900/80 border border-slate-800 flex flex-col md:flex-row md:items-center justify-between gap-3 text-xs">
+            <div className="space-y-1">
+              <div className="flex items-center gap-2">
+                <span className="font-bold text-white text-sm">Konstitusi & Persona Agen (Markdown Live)</span>
+                <span className="px-2 py-0.5 rounded-full text-[10px] font-mono bg-amber-400/10 text-amber-300 border border-amber-400/30">
+                  Hot-Reload Aktif
+                </span>
+              </div>
+              <p className="text-slate-400 text-[11px]">
+                Dokumen markdown ini mengatur filosofi dasar, spesialisasi multi-agent, dan protokol tools yang dipatuhi secara mutlak oleh <strong>ZERO Core</strong>, <strong>Hermes Agent</strong>, dan <strong>DeepAI Code</strong>.
+              </p>
+            </div>
+            <div className="flex items-center gap-2 shrink-0 font-mono text-[11px] text-slate-400">
+              <span>Lokasi file:</span>
+              <code className="px-2 py-1 rounded bg-slate-950 text-cyan-400 border border-slate-800">
+                persona/{activeDocId}.md
+              </code>
+            </div>
+          </div>
+
+          {/* Doc Switcher Buttons */}
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+            {(['soul', 'agent', 'skill'] as const).map((id) => {
+              const doc = governanceDocs?.[id];
+              const isSelected = activeDocId === id;
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => handleSwitchDoc(id)}
+                  className={`p-3.5 rounded-xl border text-left transition-all flex flex-col justify-between gap-2 ${
+                    isSelected
+                      ? 'bg-amber-500/10 border-amber-500/50 shadow-lg shadow-amber-500/5'
+                      : 'bg-slate-900/50 border-slate-800 hover:border-slate-700 hover:bg-slate-900/80'
+                  }`}
+                >
+                  <div className="flex items-center justify-between">
+                    <div className="flex items-center gap-2">
+                      <FileText className={`w-4 h-4 ${isSelected ? 'text-amber-400' : 'text-slate-400'}`} />
+                      <span className={`text-xs font-bold font-mono ${isSelected ? 'text-white' : 'text-slate-300'}`}>
+                        {id}.md
+                      </span>
+                    </div>
+                    {doc && (
+                      <span className="text-[10px] font-mono text-slate-500">
+                        {(doc.byteSize / 1024).toFixed(1)} KB
+                      </span>
+                    )}
+                  </div>
+                  <div className="text-[11px] text-slate-400 line-clamp-1">
+                    {doc?.description || 'Dokumen persona ZERO'}
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Markdown Textarea Editor */}
+          <div className="rounded-2xl bg-slate-900/90 border border-slate-800 flex flex-col overflow-hidden">
+            {/* Action Bar */}
+            <div className="px-4 py-3 bg-slate-950 border-b border-slate-800 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2 text-xs">
+                <span className="font-mono text-cyan-400 font-semibold">
+                  persona/{governanceDocs?.[activeDocId]?.filename || `${activeDocId}.md`}
+                </span>
+                <span className="text-slate-600">·</span>
+                <span className="text-slate-400 text-[11px]">
+                  Terakhir diubah: {governanceDocs?.[activeDocId]?.updatedAt ? new Date(governanceDocs[activeDocId].updatedAt).toLocaleTimeString('id-ID') : '-'}
+                </span>
+              </div>
+
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleResetDoc}
+                  disabled={resettingDoc || savingDoc}
+                  className="px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 disabled:opacity-50 border border-slate-700 text-slate-300 hover:text-white text-xs font-mono flex items-center gap-1.5 transition-colors"
+                >
+                  <RotateCcw className={`w-3.5 h-3.5 ${resettingDoc ? 'animate-spin' : ''}`} />
+                  <span>{resettingDoc ? 'Mereset...' : 'Reset Default'}</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handleSaveDoc}
+                  disabled={savingDoc || resettingDoc}
+                  className="px-4 py-1.5 rounded-lg bg-amber-400 hover:bg-amber-300 disabled:opacity-50 text-slate-950 font-bold text-xs font-mono flex items-center gap-1.5 shadow-md shadow-amber-400/10 transition-colors"
+                >
+                  <Save className={`w-3.5 h-3.5 ${savingDoc ? 'animate-spin' : ''}`} />
+                  <span>{savingDoc ? 'Menyimpan...' : 'Simpan Perubahan'}</span>
+                </button>
+              </div>
+            </div>
+
+            {/* Textarea Code/Markdown Editor */}
+            <div className="p-2 bg-slate-950">
+              <textarea
+                value={docDraft}
+                onChange={(e) => setDocDraft(e.target.value)}
+                spellCheck={false}
+                rows={22}
+                className="w-full p-4 rounded-xl bg-slate-900/90 text-slate-200 font-mono text-xs leading-relaxed border border-slate-800 focus:border-amber-400/50 focus:outline-none resize-y selection:bg-amber-500/30"
+                placeholder="Tuliskan aturan, filosofi, atau persona markdown di sini..."
+              />
+            </div>
+
+            {/* Bottom info footer */}
+            <div className="px-4 py-2.5 bg-slate-950/60 border-t border-slate-800/80 flex flex-wrap items-center justify-between gap-3 text-[11px] font-mono text-slate-400">
+              <span>Karakter: {docDraft.length.toLocaleString('id-ID')} | Estimasi Token: ~{Math.round(docDraft.length / 4)}</span>
+              <span className="text-emerald-400/90">✓ Perubahan langsung dipatuhi tanpa perlu restart aplikasi</span>
+            </div>
           </div>
         </div>
       )}
