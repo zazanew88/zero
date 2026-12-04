@@ -71,7 +71,18 @@ export default function App() {
   const visionInputRef = useRef<HTMLInputElement>(null);
   const chatEndRef = useRef<HTMLDivElement>(null);
 
-  // Hermes Agent State
+  // Preload speech synthesis voices
+  useEffect(() => {
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      const loadVoices = () => {
+        window.speechSynthesis.getVoices();
+      };
+      loadVoices();
+      if (window.speechSynthesis.onvoiceschanged !== undefined) {
+        window.speechSynthesis.onvoiceschanged = loadVoices;
+      }
+    }
+  }, []);
   const [hermesMessages, setHermesMessages] = useState<ChatMessage[]>([
     { role: 'assistant', text: 'Hermes Agent (Nous Hermes 3 architecture) initialized. Ready for multi-step reasoning, architectural decomposition, and failover-protected execution.', time: 'Just now', provider: 'Nous Hermes 3 / Failover Router' }
   ]);
@@ -478,11 +489,14 @@ export default function App() {
 
     window.speechSynthesis.cancel();
     const utterance = new SpeechSynthesisUtterance(cleaned);
-    const voices = window.speechSynthesis.getVoices();
-    const idVoice = voices.find(v => v.lang.toLowerCase().startsWith('id'));
+    const voices = window.speechSynthesis.getVoices() || [];
+    const idVoice = voices.find(v => v.lang.toLowerCase().includes('id') || v.lang.toLowerCase().includes('ind') || v.name.toLowerCase().includes('indonesia'));
     if (idVoice) {
       utterance.voice = idVoice;
       utterance.lang = idVoice.lang;
+    } else if (voices.length > 0) {
+      utterance.voice = voices[0];
+      utterance.lang = voices[0].lang;
     } else {
       utterance.lang = 'id-ID';
     }
@@ -495,7 +509,14 @@ export default function App() {
     utterance.onend = () => setIsSpeaking(false);
     utterance.onerror = () => setIsSpeaking(false);
 
-    window.speechSynthesis.speak(utterance);
+    setTimeout(() => {
+      try {
+        window.speechSynthesis.speak(utterance);
+      } catch (e) {
+        console.error('Speech synthesis error:', e);
+        setIsSpeaking(false);
+      }
+    }, 50);
   };
 
   const readImageBlob = (file: File) => {
