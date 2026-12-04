@@ -3861,7 +3861,7 @@ async function startServer() {
     res.json({ success: true, skill, skills: store.skills });
   });
 
-  // 14. Governance & Persona Routes (soul.md, agent.md, skill.md)
+  // 14. Governance & Persona Routes (soul.md, agent.md, skill.md, provider.md)
   app.get('/api/governance', (_req, res) => {
     try {
       const docs = loadAllGovernanceDocs();
@@ -3874,8 +3874,8 @@ async function startServer() {
   app.post('/api/governance/:id', (req, res) => {
     try {
       const id = req.params.id as GovernanceDocId;
-      if (id !== 'soul' && id !== 'agent' && id !== 'skill') {
-        return res.status(400).json({ error: 'ID dokumen governance tidak valid (harus soul, agent, atau skill).' });
+      if (id !== 'soul' && id !== 'agent' && id !== 'skill' && id !== 'provider') {
+        return res.status(400).json({ error: 'ID dokumen governance tidak valid (harus soul, agent, skill, atau provider).' });
       }
       const { content } = req.body || {};
       if (typeof content !== 'string') {
@@ -3891,7 +3891,7 @@ async function startServer() {
   app.post('/api/governance/:id/reset', (req, res) => {
     try {
       const id = req.params.id as GovernanceDocId;
-      if (id !== 'soul' && id !== 'agent' && id !== 'skill') {
+      if (id !== 'soul' && id !== 'agent' && id !== 'skill' && id !== 'provider') {
         return res.status(400).json({ error: 'ID dokumen governance tidak valid.' });
       }
       const reset = resetGovernanceDoc(id);

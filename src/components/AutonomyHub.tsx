@@ -62,7 +62,7 @@ interface SkillItem {
 }
 
 interface GovernanceDocItem {
-  id: 'soul' | 'agent' | 'skill';
+  id: 'soul' | 'agent' | 'skill' | 'provider';
   filename: string;
   title: string;
   description: string;
@@ -110,9 +110,9 @@ export const AutonomyHub: React.FC<AutonomyHubProps> = ({ onJobsUpdated }) => {
   const [skills, setSkills] = useState<SkillItem[]>([]);
   const [togglingSkillId, setTogglingSkillId] = useState<string | null>(null);
 
-  // Persona & Governance State (soul.md, agent.md, skill.md)
-  const [governanceDocs, setGovernanceDocs] = useState<Record<'soul' | 'agent' | 'skill', GovernanceDocItem> | null>(null);
-  const [activeDocId, setActiveDocId] = useState<'soul' | 'agent' | 'skill'>('soul');
+  // Persona & Governance State (soul.md, agent.md, skill.md, provider.md)
+  const [governanceDocs, setGovernanceDocs] = useState<Record<'soul' | 'agent' | 'skill' | 'provider', GovernanceDocItem> | null>(null);
+  const [activeDocId, setActiveDocId] = useState<'soul' | 'agent' | 'skill' | 'provider'>('soul');
   const [docDraft, setDocDraft] = useState('');
   const [savingDoc, setSavingDoc] = useState(false);
   const [resettingDoc, setResettingDoc] = useState(false);
@@ -313,7 +313,7 @@ export const AutonomyHub: React.FC<AutonomyHubProps> = ({ onJobsUpdated }) => {
     }
   };
 
-  const handleSwitchDoc = (id: 'soul' | 'agent' | 'skill') => {
+  const handleSwitchDoc = (id: 'soul' | 'agent' | 'skill' | 'provider') => {
     setActiveDocId(id);
     if (governanceDocs) {
       setDocDraft(governanceDocs[id]?.content || '');
@@ -893,8 +893,8 @@ export const AutonomyHub: React.FC<AutonomyHubProps> = ({ onJobsUpdated }) => {
           </div>
 
           {/* Doc Switcher Buttons */}
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-            {(['soul', 'agent', 'skill'] as const).map((id) => {
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3">
+            {(['soul', 'agent', 'skill', 'provider'] as const).map((id) => {
               const doc = governanceDocs?.[id];
               const isSelected = activeDocId === id;
               return (

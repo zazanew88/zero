@@ -1,7 +1,7 @@
 import fs from 'fs';
 import path from 'path';
 
-export type GovernanceDocId = 'soul' | 'agent' | 'skill';
+export type GovernanceDocId = 'soul' | 'agent' | 'skill' | 'provider';
 
 export interface GovernanceDoc {
   id: GovernanceDocId;
@@ -17,6 +17,7 @@ export interface GovernanceState {
   soul: GovernanceDoc;
   agent: GovernanceDoc;
   skill: GovernanceDoc;
+  provider: GovernanceDoc;
 }
 
 const DEFAULT_SOUL_CONTENT = `# ZERO OS — SOUL.MD
@@ -153,6 +154,32 @@ When executing tasks that require real-world state access, tools, or memory:
 <!-- USER CUSTOM SKILLS END -->
 `;
 
+const DEFAULT_PROVIDER_CONTENT = `# ZERO OS — PROVIDER.MD
+*FreeLLMAPI & External Multi-Provider Routing Directives, Fallback Rules, and Endpoint Governance*
+
+---
+
+## 1. Provider Nature & Operational Scope
+- **Name:** FreeLLMAPI / External Provider Router
+- **Role:** Sovereign fallback, local LLM gateway (Ollama, LM Studio, vLLM, OpenRouter, or custom OpenAI-compatible endpoints), and cost-free execution tier for ZERO OS.
+- **Form:** OpenAI-compatible chat completion endpoint (/chat/completions) handling structured prompts, ReAct tool calls, and multi-step streaming.
+
+---
+
+## 2. Compliance & Directives for FreeLLMAPI / External Models
+When ZERO routes a task through FreeLLMAPI or any external provider:
+- **Strict Adherence:** The external model MUST strictly obey the constitutional rules defined in soul.md, the role specialization in agent.md, and the tool safety protocols in skill.md.
+- **Tool Schema Compatibility:** When executing ReAct tool loops, FreeLLMAPI models must correctly interpret OpenAI-compatible function declarations and return valid tool call JSON payloads.
+- **Failover Resilience:** If FreeLLMAPI experiences latency or connection timeouts, the system gracefully falls back to Google Gemini or caches the state to .zero_data/zero_store.json.
+- **Credential Security:** External API keys (freellmApiKey) passed to the provider router are kept strictly in backend memory and environment variables; never leaked to client logs or chat outputs.
+
+---
+
+## 3. Custom Provider Directives & Endpoint Rules
+<!-- USER CUSTOM PROVIDER RULES START -->
+<!-- USER CUSTOM PROVIDER RULES END -->
+`;
+
 const DOC_METADATA: Record<
   GovernanceDocId,
   { filename: string; title: string; description: string; defaultContent: string }
@@ -174,6 +201,12 @@ const DOC_METADATA: Record<
     title: 'Skill (Protokol ReAct & Tool)',
     description: 'Panduan eksekusi alat, batas keamanan sandbox workspace, filter terminal berbahaya, dan memori jangka panjang.',
     defaultContent: DEFAULT_SKILL_CONTENT
+  },
+  provider: {
+    filename: 'provider.md',
+    title: 'Provider (FreeLLMAPI & External Router)',
+    description: 'Konstitusi khusus untuk FreeLLMAPI, Ollama, LM Studio, dan endpoint eksternal agar patuh pada aturan ZERO.',
+    defaultContent: DEFAULT_PROVIDER_CONTENT
   }
 };
 
@@ -232,7 +265,8 @@ export function loadAllGovernanceDocs(): GovernanceState {
   return {
     soul: loadGovernanceDoc('soul'),
     agent: loadGovernanceDoc('agent'),
-    skill: loadGovernanceDoc('skill')
+    skill: loadGovernanceDoc('skill'),
+    provider: loadGovernanceDoc('provider')
   };
 }
 
@@ -278,6 +312,8 @@ export function buildDynamicAgentInstruction(params: {
     `${docs.soul.content.trim()}\n\n` +
     `[MULTI-AGENT ORCHESTRATION & ROLES]\n` +
     `${docs.agent.content.trim()}\n\n` +
+    `[FREE-LLM-API & EXTERNAL ROUTER GOVERNANCE]\n` +
+    `${docs.provider.content.trim()}\n\n` +
     `[ACTIVE AGENT ROLE FOR CURRENT TASK]\n` +
     `- Assigned Role: ${params.agent}\n` +
     `- Task Category: ${params.category.toUpperCase()}\n\n` +
