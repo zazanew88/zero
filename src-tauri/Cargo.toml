@@ -5,10 +5,6 @@ description = "ZERO OS - Personal Laptop Assistant"
 authors = ["ZERO"]
 edition = "2021"
 
-[lib]
-name = "zero_lib"
-crate-type = ["staticlib", "cdylib", "rlib"]
-
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
