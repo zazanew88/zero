@@ -57,7 +57,7 @@ Didukung oleh arsitektur AI multi-agen dengan **Automatic Failover Router**:
 
 ### 3. 💻 Integrasi Sistem & Laptop Workspace
 - **Local File Workspace:** Membaca, mengedit, dan menyimpan file skrip di direktori lokal secara aman.
-- **Terminal Execution:** Menjalankan perintah bash/cmd, skrip Python (`python3 hello_jarvis.py`), dan utilitas Node.js dengan output konsol real-time.
+- **Terminal Execution:** Menjalankan perintah bash/cmd, skrip Python (`python3 hello_zero.py`), dan utilitas Node.js dengan output konsol real-time.
 - **Audio & Telemetry Control:** Pengaturan master volume suara, gain mic, muting, serta monitor alokasi RAM dan penggunaan CPU.
 - **Granular Security Permissions:** Panel kendali izin untuk Mikrofon, File System, Terminal Execution, dan Jaringan.
 

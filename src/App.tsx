@@ -54,7 +54,7 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<'command' | 'hermes' | 'deepai' | 'autonomy' | 'channels' | 'files' | 'terminal' | 'system' | 'permissions'>('command');
   const [isOverlayOnly, setIsOverlayOnly] = useState(false);
   
-  // AI Chat & Voice State (Jarvis / ZERO)
+  // AI Chat & Voice State (ZERO)
   const [messages, setMessages] = useState<ChatMessage[]>([
     { role: 'assistant', text: 'ZERO online. Mode otomatis aktif: auto-set agen, klasifikasi top model, job handler, dan komunikasi suara dua arah siap digunakan.', time: 'Just now', provider: 'Auto-Orchestrator (Gemini / FreeLLMAPI)' }
   ]);
@@ -138,8 +138,8 @@ export default function App() {
   const [fileLoading, setFileLoading] = useState(false);
 
   // Terminal State
-  const [terminalCommand, setTerminalCommand] = useState('python3 hello_jarvis.py');
-  const [terminalOutput, setTerminalOutput] = useState('OpenJarvis Pro Shell v3.5.0\nType commands or select a script preset below.\n');
+  const [terminalCommand, setTerminalCommand] = useState('python3 hello_zero.py');
+  const [terminalOutput, setTerminalOutput] = useState('ZERO OS Shell v3.5.0\nType commands or select a script preset below.\n');
   const [terminalLoading, setTerminalLoading] = useState(false);
 
   // System & Audio State
@@ -862,7 +862,7 @@ export default function App() {
             <div className="relative overflow-hidden rounded-2xl bg-gradient-to-r from-slate-900 via-slate-900 to-cyan-950/40 border border-slate-800 p-6 flex flex-col md:flex-row items-center justify-between gap-6 shadow-xl">
               <div className="space-y-2 z-10">
                 <div className="flex items-center gap-2 text-cyan-400 text-xs font-mono uppercase tracking-wider">
-                  <Activity className="w-4 h-4 animate-pulse" /> Jarvis Neural Core Active
+                  <Activity className="w-4 h-4 animate-pulse" /> ZERO Neural Core Active
                 </div>
                 <h2 className="text-2xl md:text-3xl font-bold tracking-tight text-white">Personal Laptop Assistant</h2>
                 <p className="text-sm text-slate-400 max-w-xl">
@@ -999,7 +999,7 @@ export default function App() {
                 {isThinking && (
                   <div className="flex items-start gap-2">
                     <div className="p-4 rounded-2xl bg-slate-800/60 border border-slate-700 text-cyan-400 font-mono text-xs flex items-center gap-3">
-                      <RefreshCw className="w-4 h-4 animate-spin text-cyan-400" /> Jarvis is processing...
+                      <RefreshCw className="w-4 h-4 animate-spin text-cyan-400" /> ZERO is processing...
                     </div>
                   </div>
                 )}
@@ -1289,7 +1289,7 @@ export default function App() {
           <div className="flex-1 flex flex-col gap-6">
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
               {[
-                { label: 'Run Python Automation', cmd: 'python3 hello_jarvis.py' },
+                { label: 'Run Python Automation', cmd: 'python3 hello_zero.py' },
                 { label: 'List Workspace Directory', cmd: 'node -e "require(\'fs\').readdirSync(\'.\').forEach(f=>console.log(f))"' },
                 { label: 'Check System Node Version', cmd: 'node -v' }
               ].map((preset, idx) => (
@@ -1307,7 +1307,7 @@ export default function App() {
             <div className="flex-1 rounded-2xl bg-slate-900/90 border border-slate-800 flex flex-col overflow-hidden">
               <div className="px-5 py-3.5 border-b border-slate-800 bg-slate-900 flex items-center justify-between">
                 <div className="flex items-center gap-2 text-xs font-mono text-cyan-400">
-                  <Terminal className="w-4 h-4" /> OPENJARVIS_SHELL_EXECUTION
+                  <Terminal className="w-4 h-4" /> ZERO_SHELL_EXECUTION
                 </div>
                 <button onClick={() => setTerminalOutput('Terminal cleared.\n')} className="text-xs text-slate-400 hover:text-white">
                   Clear Log

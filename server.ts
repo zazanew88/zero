@@ -264,7 +264,7 @@ async function startServer() {
   const workspaceDir = path.join(__dirname, 'workspace');
   if (!fs.existsSync(workspaceDir)) {
     fs.mkdirSync(workspaceDir, { recursive: true });
-    fs.writeFileSync(path.join(workspaceDir, 'hello_jarvis.py'), '# ZERO OS Python Automation Script\nimport os\n\ndef main():\n    print("ZERO AI Laptop Assistant initialized successfully.")\n    print(f"Current working directory: {os.getcwd()}")\n\nif __name__ == "__main__":\n    main()\n');
+    fs.writeFileSync(path.join(workspaceDir, 'hello_zero.py'), '# ZERO OS Python Automation Script\nimport os\n\ndef main():\n    print("ZERO AI Laptop Assistant initialized successfully.")\n    print(f"Current working directory: {os.getcwd()}")\n\nif __name__ == "__main__":\n    main()\n');
     fs.writeFileSync(path.join(workspaceDir, 'system_config.json'), JSON.stringify({
       version: "3.5.0",
       assistant: "ZERO OS",
@@ -500,7 +500,7 @@ async function startServer() {
         parameters: {
           type: Type.OBJECT,
           properties: {
-            filePath: { type: Type.STRING, description: 'Relative file path inside workspace (e.g. hello_jarvis.py)' }
+            filePath: { type: Type.STRING, description: 'Relative file path inside workspace (e.g. hello_zero.py)' }
           },
           required: ['filePath']
         }
@@ -513,7 +513,7 @@ async function startServer() {
           parameters: {
             type: 'object',
             properties: {
-              filePath: { type: 'string', description: 'Relative file path inside workspace (e.g. hello_jarvis.py)' }
+              filePath: { type: 'string', description: 'Relative file path inside workspace (e.g. hello_zero.py)' }
             },
             required: ['filePath']
           }
@@ -1579,7 +1579,7 @@ async function startServer() {
         const entries = fs.readdirSync(dir, { withFileTypes: true });
         let files: any[] = [];
         for (const entry of entries) {
-          if (entry.name === 'node_modules' || entry.name === '.git' || entry.name === 'dist' || entry.name === 'openjarvis_src') continue;
+          if (entry.name === 'node_modules' || entry.name === '.git' || entry.name === 'dist') continue;
           const relPath = path.join(base, entry.name);
           const fullPath = path.join(dir, entry.name);
           if (entry.isDirectory()) {
