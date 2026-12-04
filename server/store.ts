@@ -2,6 +2,7 @@ import fs from 'fs';
 import path from 'path';
 import dns from 'dns/promises';
 import net from 'net';
+import crypto from 'crypto';
 
 export type MemoryCategory = 'preference' | 'project_fact' | 'task_note' | 'contact';
 export type MemorySourceChannel = 'desktop' | 'voice' | 'telegram' | 'whatsapp' | 'scheduler';
@@ -17,13 +18,55 @@ export interface MemoryEntry {
   lastAccessedAt: string;
 }
 
+export type ChannelDefaultAgent = 'auto' | 'ZERO Core' | 'Hermes Agent' | 'DeepAI Code';
+
+export interface TelegramSessionConfig {
+  id: string;
+  label: string;
+  botToken: string;
+  botUsername: string;
+  botName: string;
+  allowedChatIds: string;
+  autoReply: boolean;
+  defaultAgent: ChannelDefaultAgent;
+  pollingActive: boolean;
+  pollingOffset: number;
+  webhookSecret: string;
+  lastSyncAt: string | null;
+  lastError: string | null;
+  createdAt: string;
+}
+
+export interface WhatsAppSessionConfig {
+  id: string;
+  label: string;
+  accessToken: string;
+  phoneNumberId: string;
+  verifyToken: string;
+  appSecret: string;
+  displayPhone: string;
+  verifiedName: string;
+  allowedNumbers: string;
+  autoReply: boolean;
+  defaultAgent: ChannelDefaultAgent;
+  lastSyncAt: string | null;
+  lastError: string | null;
+  createdAt: string;
+}
+
+export interface ChannelSessionsStore {
+  telegram: TelegramSessionConfig[];
+  whatsapp: WhatsAppSessionConfig[];
+}
+
 export interface ScheduledTask {
   id: string;
   name: string;
   prompt: string;
   intervalMinutes: number;
-  targetAgent: 'auto' | 'ZERO Core' | 'Hermes Agent' | 'DeepAI Code';
+  targetAgent: ChannelDefaultAgent;
   notifyChannel: 'none' | 'telegram' | 'whatsapp';
+  notifySessionId?: string;
   notifyPeerId: string;
   enabled: boolean;
   lastRunAt: string | null;
@@ -51,11 +94,27 @@ export interface SkillDefinition {
   enabled: boolean;
 }
 
+export interface HermesBridgeConfig {
+  enabled: boolean;
+  hermesApiUrl: string;
+  hermesApiKey: string;
+  bridgeSecret: string;
+  autoStartZeroOnGatewayBoot: boolean;
+  mirrorGatewayTurns: boolean;
+  commandPrefix: string;
+  defaultAgent: ChannelDefaultAgent;
+  lastHeartbeatAt: string | null;
+  lastEventSummary: string | null;
+  lastError: string | null;
+}
+
 export interface ZeroPersistentStore {
   memories: MemoryEntry[];
   scheduledTasks: ScheduledTask[];
   schedulerLogs: SchedulerRunLog[];
   skills: SkillDefinition[];
+  channels: ChannelSessionsStore;
+  hermesBridge: HermesBridgeConfig;
 }
 
 const DEFAULT_SKILLS: SkillDefinition[] = [
@@ -124,11 +183,73 @@ export function createStoreManager(baseDir: string) {
           return found ? { ...def, enabled: Boolean(found.enabled) } : { ...def };
         });
 
+        const rawTg = Array.isArray(parsed.channels?.telegram) ? parsed.channels.telegram : [];
+        const rawWa = Array.isArray(parsed.channels?.whatsapp) ? parsed.channels.whatsapp : [];
+
+        const rawBridge = parsed.hermesBridge || {};
+
         return {
           memories: Array.isArray(parsed.memories) ? parsed.memories : [],
           scheduledTasks: Array.isArray(parsed.scheduledTasks) ? parsed.scheduledTasks : [],
           schedulerLogs: Array.isArray(parsed.schedulerLogs) ? parsed.schedulerLogs : [],
-          skills: mergedSkills
+          skills: mergedSkills,
+          channels: {
+            telegram: rawTg.map((s: any, idx: number) => ({
+              id: String(s.id || `tg-${idx + 1}`),
+              label: String(s.label || `Telegram Bot ${idx + 1}`),
+              botToken: String(s.botToken || ''),
+              botUsername: String(s.botUsername || ''),
+              botName: String(s.botName || ''),
+              allowedChatIds: String(s.allowedChatIds || ''),
+              autoReply: typeof s.autoReply === 'boolean' ? s.autoReply : true,
+              defaultAgent: (['auto', 'ZERO Core', 'Hermes Agent', 'DeepAI Code'].includes(s.defaultAgent)
+                ? s.defaultAgent
+                : 'auto') as ChannelDefaultAgent,
+              pollingActive: Boolean(s.pollingActive),
+              pollingOffset: Number(s.pollingOffset || 0),
+              webhookSecret: String(s.webhookSecret || ''),
+              lastSyncAt: s.lastSyncAt || null,
+              lastError: s.lastError || null,
+              createdAt: String(s.createdAt || new Date().toISOString())
+            })),
+            whatsapp: rawWa.map((s: any, idx: number) => ({
+              id: String(s.id || `wa-${idx + 1}`),
+              label: String(s.label || `WhatsApp Cloud ${idx + 1}`),
+              accessToken: String(s.accessToken || ''),
+              phoneNumberId: String(s.phoneNumberId || ''),
+              verifyToken: String(s.verifyToken || ''),
+              appSecret: String(s.appSecret || ''),
+              displayPhone: String(s.displayPhone || ''),
+              verifiedName: String(s.verifiedName || ''),
+              allowedNumbers: String(s.allowedNumbers || ''),
+              autoReply: typeof s.autoReply === 'boolean' ? s.autoReply : true,
+              defaultAgent: (['auto', 'ZERO Core', 'Hermes Agent', 'DeepAI Code'].includes(s.defaultAgent)
+                ? s.defaultAgent
+                : 'auto') as ChannelDefaultAgent,
+              lastSyncAt: s.lastSyncAt || null,
+              lastError: s.lastError || null,
+              createdAt: String(s.createdAt || new Date().toISOString())
+            }))
+          },
+          hermesBridge: {
+            enabled: typeof rawBridge.enabled === 'boolean' ? rawBridge.enabled : true,
+            hermesApiUrl: String(rawBridge.hermesApiUrl || 'http://127.0.0.1:8642'),
+            hermesApiKey: String(rawBridge.hermesApiKey || ''),
+            bridgeSecret: String(rawBridge.bridgeSecret || crypto.randomBytes(24).toString('hex')),
+            autoStartZeroOnGatewayBoot:
+              typeof rawBridge.autoStartZeroOnGatewayBoot === 'boolean'
+                ? rawBridge.autoStartZeroOnGatewayBoot
+                : true,
+            mirrorGatewayTurns:
+              typeof rawBridge.mirrorGatewayTurns === 'boolean' ? rawBridge.mirrorGatewayTurns : true,
+            commandPrefix: typeof rawBridge.commandPrefix === 'string' ? rawBridge.commandPrefix : '/zero',
+            defaultAgent: (['auto', 'ZERO Core', 'Hermes Agent', 'DeepAI Code'].includes(rawBridge.defaultAgent)
+              ? rawBridge.defaultAgent
+              : 'auto') as ChannelDefaultAgent,
+            lastHeartbeatAt: rawBridge.lastHeartbeatAt || null,
+            lastEventSummary: rawBridge.lastEventSummary || null,
+            lastError: rawBridge.lastError || null
+          }
         };
       }
     } catch (err) {
@@ -139,7 +260,24 @@ export function createStoreManager(baseDir: string) {
       memories: [],
       scheduledTasks: [],
       schedulerLogs: [],
-      skills: DEFAULT_SKILLS.map((s) => ({ ...s }))
+      skills: DEFAULT_SKILLS.map((s) => ({ ...s })),
+      channels: {
+        telegram: [],
+        whatsapp: []
+      },
+      hermesBridge: {
+        enabled: true,
+        hermesApiUrl: 'http://127.0.0.1:8642',
+        hermesApiKey: '',
+        bridgeSecret: crypto.randomBytes(24).toString('hex'),
+        autoStartZeroOnGatewayBoot: true,
+        mirrorGatewayTurns: true,
+        commandPrefix: '/zero',
+        defaultAgent: 'auto',
+        lastHeartbeatAt: null,
+        lastEventSummary: null,
+        lastError: null
+      }
     };
   }
 
@@ -266,4 +404,21 @@ export async function validateSafePublicUrl(rawUrl: string): Promise<URL> {
   }
 
   return parsed;
+}
+
+export async function validateHermesEndpointUrl(rawUrl: string): Promise<URL> {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl.trim());
+  } catch {
+    throw new Error('URL Hermes API Server tidak valid.');
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new Error('Hanya protokol http:// dan https:// yang diizinkan.');
+  }
+  const hostname = parsed.hostname.toLowerCase();
+  if (hostname === '127.0.0.1' || hostname === 'localhost' || hostname === '::1' || hostname === '[::1]') {
+    return parsed;
+  }
+  return validateSafePublicUrl(rawUrl);
 }

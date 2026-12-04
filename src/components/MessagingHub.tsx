@@ -2,15 +2,20 @@ import React, { useState, useEffect, useMemo } from 'react';
 import {
   MessageSquare, Send, RefreshCw, CheckCircle2,
   AlertTriangle, Copy, Check, Search, Trash2, Power,
-  Webhook, Bot, Phone, Globe
+  Webhook, Bot, Phone, Globe, Plus, X,
+  Link2, Terminal, KeyRound, ChevronDown, ChevronUp, ShieldCheck
 } from 'lucide-react';
 
 type ChannelKind = 'telegram' | 'whatsapp';
+type RecordChannel = ChannelKind | 'hermes';
+type ConfigTab = ChannelKind | 'hermes';
 type AgentOption = 'auto' | 'ZERO Core' | 'Hermes Agent' | 'DeepAI Code';
 
 interface ChannelMessage {
   id: string;
-  channel: ChannelKind;
+  channel: RecordChannel;
+  sessionId: string;
+  sessionLabel: string;
   direction: 'inbound' | 'outbound';
   peerId: string;
   peerName: string;
@@ -24,37 +29,98 @@ interface ChannelMessage {
   error?: string;
 }
 
+interface HermesBridgeStatusPayload {
+  config: {
+    enabled: boolean;
+    hermesApiUrl: string;
+    hasHermesApiKey: boolean;
+    maskedHermesApiKey: string;
+    maskedBridgeSecret: string;
+    autoStartZeroOnGatewayBoot: boolean;
+    mirrorGatewayTurns: boolean;
+    commandPrefix: string;
+    defaultAgent: AgentOption;
+    lastHeartbeatAt: string | null;
+    lastEventSummary: string | null;
+    lastError: string | null;
+  };
+  localInstall: {
+    hermesHomeExists: boolean;
+    hermesHomePath: string;
+    hasEnvFile: boolean;
+    hasConfigYaml: boolean;
+    hasWhatsAppSession: boolean;
+    envFlags: {
+      apiServerEnabled: boolean;
+      webhookEnabled: boolean;
+      telegramConfigured: boolean;
+      whatsappConfigured: boolean;
+    };
+    hookInstalled: boolean;
+    pluginInstalled: boolean;
+  };
+  daemonOnline: boolean;
+  daemonStatusText: string;
+}
+
+interface HermesBundlePayload {
+  targetHookPath: string;
+  targetPluginPath: string;
+  files: {
+    hookYaml: string;
+    handlerPy: string;
+    bridgeConfigJson: string;
+    pluginYaml: string;
+    pluginInitPy: string;
+  };
+}
+
+interface TelegramSessionView {
+  id: string;
+  label: string;
+  configured: boolean;
+  maskedToken: string;
+  hasWebhookSecret: boolean;
+  botUsername: string;
+  botName: string;
+  allowedChatIds: string;
+  autoReply: boolean;
+  defaultAgent: AgentOption;
+  pollingActive: boolean;
+  lastSyncAt: string | null;
+  lastError: string | null;
+  webhookPath: string;
+  createdAt: string;
+}
+
+interface WhatsAppSessionView {
+  id: string;
+  label: string;
+  configured: boolean;
+  hasAccessToken: boolean;
+  maskedAccessToken: string;
+  hasVerifyToken: boolean;
+  maskedVerifyToken: string;
+  hasAppSecret: boolean;
+  phoneNumberId: string;
+  displayPhone: string;
+  verifiedName: string;
+  allowedNumbers: string;
+  autoReply: boolean;
+  defaultAgent: AgentOption;
+  lastSyncAt: string | null;
+  lastError: string | null;
+  webhookPath: string;
+  createdAt: string;
+}
+
 interface ChannelsStatusPayload {
-  telegram: {
-    configured: boolean;
-    maskedToken: string;
-    botUsername: string;
-    botName: string;
-    allowedChatIds: string;
-    autoReply: boolean;
-    defaultAgent: AgentOption;
-    pollingActive: boolean;
-    lastSyncAt: string | null;
-    lastError: string | null;
-    webhookPath: string;
+  sessions: {
+    telegram: TelegramSessionView[];
+    whatsapp: WhatsAppSessionView[];
   };
-  whatsapp: {
-    configured: boolean;
-    hasAccessToken: boolean;
-    maskedAccessToken: string;
-    hasVerifyToken: boolean;
-    maskedVerifyToken: string;
-    hasAppSecret: boolean;
-    phoneNumberId: string;
-    displayPhone: string;
-    verifiedName: string;
-    allowedNumbers: string;
-    autoReply: boolean;
-    defaultAgent: AgentOption;
-    lastSyncAt: string | null;
-    lastError: string | null;
-    webhookPath: string;
-  };
+  telegram: TelegramSessionView;
+  whatsapp: WhatsAppSessionView;
   messages: ChannelMessage[];
 }
 
@@ -65,20 +131,33 @@ interface MessagingHubProps {
 export const MessagingHub: React.FC<MessagingHubProps> = ({ onJobsUpdated }) => {
   const [statusData, setStatusData] = useState<ChannelsStatusPayload | null>(null);
   const [loading, setLoading] = useState(true);
-  const [channelFilter, setChannelFilter] = useState<'all' | ChannelKind>('all');
+  const [channelFilter, setChannelFilter] = useState<'all' | RecordChannel>('all');
+  const [sessionFilter, setSessionFilter] = useState<string>('all');
   const [searchQuery, setSearchQuery] = useState('');
-  const [selectedPeerKey, setSelectedPeerKey] = useState<string | null>(null);
-  const [activeConfigTab, setActiveConfigTab] = useState<ChannelKind>('telegram');
+  const [selectedThreadKey, setSelectedThreadKey] = useState<string | null>(null);
+  const [activeConfigTab, setActiveConfigTab] = useState<ConfigTab>('telegram');
+
+  // Selected session IDs for config inspector
+  const [selectedTgSessionId, setSelectedTgSessionId] = useState<string>('tg-default');
+  const [selectedWaSessionId, setSelectedWaSessionId] = useState<string>('wa-default');
+
+  // New Session Inline Form State
+  const [showNewSessionForm, setShowNewSessionForm] = useState(false);
+  const [newSessionLabel, setNewSessionLabel] = useState('');
+  const [creatingSession, setCreatingSession] = useState(false);
 
   // Composer State
   const [composeChannel, setComposeChannel] = useState<ChannelKind>('telegram');
+  const [composeSessionId, setComposeSessionId] = useState<string>('');
   const [composeTarget, setComposeTarget] = useState('');
   const [composeText, setComposeText] = useState('');
   const [composeWithAi, setComposeWithAi] = useState(true);
   const [sending, setSending] = useState(false);
 
-  // Telegram Form State (inputs remain empty after save so tokens stay masked server-side)
+  // Telegram Form State
+  const [tgLabelInput, setTgLabelInput] = useState('');
   const [tgTokenInput, setTgTokenInput] = useState('');
+  const [tgWebhookSecret, setTgWebhookSecret] = useState('');
   const [tgAllowedIds, setTgAllowedIds] = useState('');
   const [tgAutoReply, setTgAutoReply] = useState(true);
   const [tgDefaultAgent, setTgDefaultAgent] = useState<AgentOption>('auto');
@@ -87,6 +166,7 @@ export const MessagingHub: React.FC<MessagingHubProps> = ({ onJobsUpdated }) => 
   const [tgPollingLoading, setTgPollingLoading] = useState(false);
 
   // WhatsApp Form State
+  const [waLabelInput, setWaLabelInput] = useState('');
   const [waPhoneId, setWaPhoneId] = useState('');
   const [waAccessToken, setWaAccessToken] = useState('');
   const [waVerifyToken, setWaVerifyToken] = useState('');
@@ -97,23 +177,109 @@ export const MessagingHub: React.FC<MessagingHubProps> = ({ onJobsUpdated }) => 
   const [waSaving, setWaSaving] = useState(false);
   const [waVerifying, setWaVerifying] = useState(false);
 
+  // Hermes 24/7 Piggyback Bridge State
+  const [hermesStatus, setHermesStatus] = useState<HermesBridgeStatusPayload | null>(null);
+  const [hbEnabled, setHbEnabled] = useState(true);
+  const [hbApiUrl, setHbApiUrl] = useState('http://127.0.0.1:8642');
+  const [hbApiKeyInput, setHbApiKeyInput] = useState('');
+  const [hbAutoStart, setHbAutoStart] = useState(true);
+  const [hbMirrorTurns, setHbMirrorTurns] = useState(true);
+  const [hbCommandPrefix, setHbCommandPrefix] = useState('!zero');
+  const [hbDefaultAgent, setHbDefaultAgent] = useState<AgentOption>('auto');
+  const [hbSaving, setHbSaving] = useState(false);
+  const [hbInstalling, setHbInstalling] = useState(false);
+  const [hbRotating, setHbRotating] = useState(false);
+  const [rotatedSecretOnce, setRotatedSecretOnce] = useState<string | null>(null);
+  const [showBundleDrawer, setShowBundleDrawer] = useState(false);
+  const [hbBundle, setHbBundle] = useState<HermesBundlePayload | null>(null);
+  const [activeBundleFile, setActiveBundleFile] = useState<
+    'hookYaml' | 'handlerPy' | 'bridgeConfigJson' | 'pluginYaml' | 'pluginInitPy'
+  >('handlerPy');
+  const [hbRelayPrompt, setHbRelayPrompt] = useState('');
+  const [hbRelaying, setHbRelaying] = useState(false);
+  const [hbRelayReply, setHbRelayReply] = useState<{ ok: boolean; text: string } | null>(null);
+
   // Feedback & Clipboard State
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
   const originUrl = typeof window !== 'undefined' ? window.location.origin : 'https://your-domain.example';
 
+  const tgSessions = statusData?.sessions?.telegram || [];
+  const waSessions = statusData?.sessions?.whatsapp || [];
+
+  const activeTgSession = useMemo(
+    () => tgSessions.find((s) => s.id === selectedTgSessionId) || tgSessions[0] || null,
+    [tgSessions, selectedTgSessionId]
+  );
+
+  const activeWaSession = useMemo(
+    () => waSessions.find((s) => s.id === selectedWaSessionId) || waSessions[0] || null,
+    [waSessions, selectedWaSessionId]
+  );
+
+  const syncTelegramForm = (session: TelegramSessionView | null) => {
+    if (!session) return;
+    setTgLabelInput(session.label || '');
+    setTgAllowedIds(session.allowedChatIds || '');
+    setTgAutoReply(session.autoReply);
+    setTgDefaultAgent(session.defaultAgent);
+    setTgTokenInput('');
+    setTgWebhookSecret('');
+  };
+
+  const syncWhatsAppForm = (session: WhatsAppSessionView | null) => {
+    if (!session) return;
+    setWaLabelInput(session.label || '');
+    setWaPhoneId(session.phoneNumberId || '');
+    setWaAllowedNumbers(session.allowedNumbers || '');
+    setWaAutoReply(session.autoReply);
+    setWaDefaultAgent(session.defaultAgent);
+    setWaAccessToken('');
+    setWaVerifyToken('');
+    setWaAppSecret('');
+  };
+
   const applyStatusPayload = (data: ChannelsStatusPayload, syncForms = false) => {
     setStatusData(data);
-    if (syncForms) {
-      setTgAllowedIds(data.telegram.allowedChatIds || '');
-      setTgAutoReply(data.telegram.autoReply);
-      setTgDefaultAgent(data.telegram.defaultAgent);
+    const tList = data.sessions?.telegram || [];
+    const wList = data.sessions?.whatsapp || [];
 
-      setWaPhoneId(data.whatsapp.phoneNumberId || '');
-      setWaAllowedNumbers(data.whatsapp.allowedNumbers || '');
-      setWaAutoReply(data.whatsapp.autoReply);
-      setWaDefaultAgent(data.whatsapp.defaultAgent);
+    const nextTg = tList.find((s) => s.id === selectedTgSessionId) || tList[0] || null;
+    const nextWa = wList.find((s) => s.id === selectedWaSessionId) || wList[0] || null;
+
+    if (nextTg && nextTg.id !== selectedTgSessionId) {
+      setSelectedTgSessionId(nextTg.id);
+    }
+    if (nextWa && nextWa.id !== selectedWaSessionId) {
+      setSelectedWaSessionId(nextWa.id);
+    }
+
+    if (syncForms) {
+      syncTelegramForm(nextTg);
+      syncWhatsAppForm(nextWa);
+    }
+  };
+
+  const syncHermesForm = (data: HermesBridgeStatusPayload) => {
+    setHbEnabled(data.config.enabled);
+    setHbApiUrl(data.config.hermesApiUrl || 'http://127.0.0.1:8642');
+    setHbAutoStart(data.config.autoStartZeroOnGatewayBoot);
+    setHbMirrorTurns(data.config.mirrorGatewayTurns);
+    setHbCommandPrefix(data.config.commandPrefix || '!zero');
+    setHbDefaultAgent(data.config.defaultAgent || 'auto');
+    setHbApiKeyInput('');
+  };
+
+  const fetchHermesStatus = async (syncForm = false) => {
+    try {
+      const res = await fetch('/api/hermes/bridge/status');
+      if (!res.ok) return;
+      const data: HermesBridgeStatusPayload = await res.json();
+      setHermesStatus(data);
+      if (syncForm) syncHermesForm(data);
+    } catch {
+      // Ignore transient poll error
     }
   };
 
@@ -131,11 +297,38 @@ export const MessagingHub: React.FC<MessagingHubProps> = ({ onJobsUpdated }) => 
 
   useEffect(() => {
     fetchChannelsStatus(true);
+    fetchHermesStatus(true);
     const interval = setInterval(() => {
       fetchChannelsStatus(false);
-    }, 5000);
+      fetchHermesStatus(false);
+    }, 6000);
     return () => clearInterval(interval);
   }, []);
+
+  // Keep composer session aligned with selected compose channel
+  useEffect(() => {
+    const list = composeChannel === 'telegram' ? tgSessions : waSessions;
+    if (list.length === 0) {
+      if (composeSessionId !== '') setComposeSessionId('');
+      return;
+    }
+    if (!list.some((s) => s.id === composeSessionId)) {
+      const preferred = list.find((s) => s.configured) || list[0];
+      setComposeSessionId(preferred.id);
+    }
+  }, [composeChannel, tgSessions, waSessions, composeSessionId]);
+
+  const selectTelegramSession = (id: string) => {
+    setSelectedTgSessionId(id);
+    const found = tgSessions.find((s) => s.id === id) || null;
+    syncTelegramForm(found);
+  };
+
+  const selectWhatsAppSession = (id: string) => {
+    setSelectedWaSessionId(id);
+    const found = waSessions.find((s) => s.id === id) || null;
+    syncWhatsAppForm(found);
+  };
 
   const copyText = (key: string, value: string) => {
     if (typeof navigator !== 'undefined' && navigator.clipboard) {
@@ -145,14 +338,16 @@ export const MessagingHub: React.FC<MessagingHubProps> = ({ onJobsUpdated }) => 
     }
   };
 
-  // Group conversation threads by channel + peerId
+  // Group conversation threads by channel + sessionId + peerId
   const threads = useMemo(() => {
     const msgs = statusData?.messages || [];
     const map = new Map<
       string,
       {
         key: string;
-        channel: ChannelKind;
+        channel: RecordChannel;
+        sessionId: string;
+        sessionLabel: string;
         peerId: string;
         peerName: string;
         lastMessage: string;
@@ -163,12 +358,20 @@ export const MessagingHub: React.FC<MessagingHubProps> = ({ onJobsUpdated }) => 
 
     for (const msg of msgs) {
       if (channelFilter !== 'all' && msg.channel !== channelFilter) continue;
-      const key = `${msg.channel}:${msg.peerId}`;
+      if (sessionFilter !== 'all' && msg.sessionId !== sessionFilter) continue;
+      const sid =
+        msg.sessionId ||
+        (msg.channel === 'telegram' ? 'tg-default' : msg.channel === 'whatsapp' ? 'wa-default' : 'hermes-bridge');
+      const key = `${msg.channel}:${sid}:${msg.peerId}`;
       const existing = map.get(key);
       if (!existing) {
         map.set(key, {
           key,
           channel: msg.channel,
+          sessionId: sid,
+          sessionLabel:
+            msg.sessionLabel ||
+            (msg.channel === 'telegram' ? 'Bot Utama' : msg.channel === 'whatsapp' ? 'WhatsApp Utama' : 'Hermes Gateway'),
           peerId: msg.peerId,
           peerName: msg.peerName || msg.peerId,
           lastMessage: msg.text,
@@ -186,10 +389,11 @@ export const MessagingHub: React.FC<MessagingHubProps> = ({ onJobsUpdated }) => 
       return (
         t.peerId.toLowerCase().includes(q) ||
         t.peerName.toLowerCase().includes(q) ||
+        t.sessionLabel.toLowerCase().includes(q) ||
         t.lastMessage.toLowerCase().includes(q)
       );
     });
-  }, [statusData?.messages, channelFilter, searchQuery]);
+  }, [statusData?.messages, channelFilter, sessionFilter, searchQuery]);
 
   const visibleMessages = useMemo(() => {
     const msgs = statusData?.messages || [];
@@ -197,27 +401,94 @@ export const MessagingHub: React.FC<MessagingHubProps> = ({ onJobsUpdated }) => 
 
     return msgs
       .filter((msg) => {
+        const sid = msg.sessionId || (msg.channel === 'telegram' ? 'tg-default' : 'wa-default');
         if (channelFilter !== 'all' && msg.channel !== channelFilter) return false;
-        if (selectedPeerKey && `${msg.channel}:${msg.peerId}` !== selectedPeerKey) return false;
+        if (sessionFilter !== 'all' && sid !== sessionFilter) return false;
+        if (selectedThreadKey && `${msg.channel}:${sid}:${msg.peerId}` !== selectedThreadKey) return false;
         if (q) {
           return (
             msg.text.toLowerCase().includes(q) ||
             msg.peerId.toLowerCase().includes(q) ||
-            msg.peerName.toLowerCase().includes(q)
+            msg.peerName.toLowerCase().includes(q) ||
+            (msg.sessionLabel || '').toLowerCase().includes(q)
           );
         }
         return true;
       })
       .slice()
       .reverse();
-  }, [statusData?.messages, channelFilter, selectedPeerKey, searchQuery]);
+  }, [statusData?.messages, channelFilter, sessionFilter, selectedThreadKey, searchQuery]);
 
-  const selectThread = (channel: ChannelKind, peerId: string) => {
-    const key = `${channel}:${peerId}`;
-    setSelectedPeerKey((prev) => (prev === key ? null : key));
-    setComposeChannel(channel);
-    setComposeTarget(peerId);
-    setActiveConfigTab(channel);
+  const selectThread = (channel: RecordChannel, sessionId: string, peerId: string) => {
+    const key = `${channel}:${sessionId}:${peerId}`;
+    setSelectedThreadKey((prev) => (prev === key ? null : key));
+    if (channel === 'telegram' || channel === 'whatsapp') {
+      setComposeChannel(channel);
+      setComposeSessionId(sessionId);
+      setComposeTarget(peerId);
+      setActiveConfigTab(channel);
+      if (channel === 'telegram') {
+        selectTelegramSession(sessionId);
+      } else {
+        selectWhatsAppSession(sessionId);
+      }
+    } else {
+      setActiveConfigTab('hermes');
+    }
+  };
+
+  // Multi-Session Create & Delete
+  const handleCreateSession = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setCreatingSession(true);
+    setFeedback(null);
+    try {
+      const res = await fetch('/api/channels/sessions', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          channel: activeConfigTab,
+          label: newSessionLabel.trim() || undefined
+        })
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Gagal membuat session baru.');
+      applyStatusPayload(data.status, false);
+      if (activeConfigTab === 'telegram' && data.session) {
+        setSelectedTgSessionId(data.session.id);
+        syncTelegramForm(data.session);
+      } else if (activeConfigTab === 'whatsapp' && data.session) {
+        setSelectedWaSessionId(data.session.id);
+        syncWhatsAppForm(data.session);
+      }
+      setNewSessionLabel('');
+      setShowNewSessionForm(false);
+      setFeedback({
+        type: 'success',
+        text: `Session ${activeConfigTab === 'telegram' ? 'Telegram' : 'WhatsApp'} "${data.session?.label}" berhasil dibuat.`
+      });
+    } catch (err: any) {
+      setFeedback({ type: 'error', text: err.message });
+    } finally {
+      setCreatingSession(false);
+    }
+  };
+
+  const handleDeleteSession = async (channel: ChannelKind, sessionId: string, label: string) => {
+    setFeedback(null);
+    try {
+      const res = await fetch(`/api/channels/sessions/${channel}/${encodeURIComponent(sessionId)}`, {
+        method: 'DELETE'
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Gagal menghapus session.');
+      applyStatusPayload(data.status, true);
+      if (sessionFilter === sessionId) setSessionFilter('all');
+      setSelectedThreadKey(null);
+      setFeedback({ type: 'success', text: `Session "${label}" dihapus.` });
+    } catch (err: any) {
+      setFeedback({ type: 'error', text: err.message });
+    }
   };
 
   // Telegram Actions
@@ -229,7 +500,10 @@ export const MessagingHub: React.FC<MessagingHubProps> = ({ onJobsUpdated }) => 
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
+          sessionId: activeTgSession?.id,
+          label: tgLabelInput.trim() || undefined,
           botToken: tgTokenInput.trim() || undefined,
+          webhookSecret: tgWebhookSecret.trim() || undefined,
           allowedChatIds: tgAllowedIds,
           autoReply: tgAutoReply,
           defaultAgent: tgDefaultAgent
@@ -238,8 +512,12 @@ export const MessagingHub: React.FC<MessagingHubProps> = ({ onJobsUpdated }) => 
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Gagal menyimpan konfigurasi Telegram.');
       setTgTokenInput('');
+      setTgWebhookSecret('');
       applyStatusPayload(data.status, false);
-      setFeedback({ type: 'success', text: 'Konfigurasi Telegram Bot API berhasil disimpan ke server & .env.' });
+      setFeedback({
+        type: 'success',
+        text: `Konfigurasi "${data.session?.label || 'Telegram Bot'}" tersimpan persisten di server.`
+      });
     } catch (err: any) {
       setFeedback({ type: 'error', text: err.message });
     } finally {
@@ -251,21 +529,26 @@ export const MessagingHub: React.FC<MessagingHubProps> = ({ onJobsUpdated }) => 
     setTgVerifying(true);
     setFeedback(null);
     try {
+      const targetId = activeTgSession?.id;
       if (tgTokenInput.trim()) {
         await fetch('/api/channels/telegram/config', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ botToken: tgTokenInput.trim() })
+          body: JSON.stringify({ sessionId: targetId, botToken: tgTokenInput.trim() })
         });
         setTgTokenInput('');
       }
-      const res = await fetch('/api/channels/telegram/verify', { method: 'POST' });
+      const res = await fetch('/api/channels/telegram/verify', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ sessionId: targetId })
+      });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Verifikasi bot Telegram gagal.');
       applyStatusPayload(data.status, false);
       setFeedback({
         type: 'success',
-        text: `Telegram terverifikasi: ${data.bot?.first_name || 'Bot'} (@${data.bot?.username || 'unknown'}).`
+        text: `Telegram "${data.session?.label}" terverifikasi: ${data.bot?.first_name || 'Bot'} (@${data.bot?.username || 'unknown'}).`
       });
     } catch (err: any) {
       setFeedback({ type: 'error', text: err.message });
@@ -275,14 +558,15 @@ export const MessagingHub: React.FC<MessagingHubProps> = ({ onJobsUpdated }) => 
   };
 
   const toggleTelegramPolling = async () => {
+    if (!activeTgSession) return;
     setTgPollingLoading(true);
     setFeedback(null);
     try {
-      const nextAction = statusData?.telegram.pollingActive ? 'stop' : 'start';
+      const nextAction = activeTgSession.pollingActive ? 'stop' : 'start';
       const res = await fetch('/api/channels/telegram/polling', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: nextAction })
+        body: JSON.stringify({ action: nextAction, sessionId: activeTgSession.id })
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Gagal mengubah status polling Telegram.');
@@ -290,8 +574,8 @@ export const MessagingHub: React.FC<MessagingHubProps> = ({ onJobsUpdated }) => 
       setFeedback({
         type: 'success',
         text: data.pollingActive
-          ? 'Long-Polling Telegram aktif. Pesan masuk akan otomatis dijawab oleh ZERO.'
-          : 'Long-Polling Telegram dihentikan.'
+          ? `Long-Polling "${activeTgSession.label}" aktif 24/7 selama server berjalan.`
+          : `Long-Polling "${activeTgSession.label}" dihentikan.`
       });
     } catch (err: any) {
       setFeedback({ type: 'error', text: err.message });
@@ -309,6 +593,8 @@ export const MessagingHub: React.FC<MessagingHubProps> = ({ onJobsUpdated }) => 
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
+          sessionId: activeWaSession?.id,
+          label: waLabelInput.trim() || undefined,
           phoneNumberId: waPhoneId,
           accessToken: waAccessToken.trim() || undefined,
           verifyToken: waVerifyToken.trim() || undefined,
@@ -324,7 +610,10 @@ export const MessagingHub: React.FC<MessagingHubProps> = ({ onJobsUpdated }) => 
       setWaVerifyToken('');
       setWaAppSecret('');
       applyStatusPayload(data.status, false);
-      setFeedback({ type: 'success', text: 'Konfigurasi WhatsApp Cloud API tersimpan aman di server & .env.' });
+      setFeedback({
+        type: 'success',
+        text: `Konfigurasi "${data.session?.label || 'WhatsApp Cloud'}" tersimpan aman di server.`
+      });
     } catch (err: any) {
       setFeedback({ type: 'error', text: err.message });
     } finally {
@@ -336,29 +625,163 @@ export const MessagingHub: React.FC<MessagingHubProps> = ({ onJobsUpdated }) => 
     setWaVerifying(true);
     setFeedback(null);
     try {
+      const targetId = activeWaSession?.id;
       if (waAccessToken.trim() || waPhoneId.trim()) {
         await fetch('/api/channels/whatsapp/config', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
+            sessionId: targetId,
             phoneNumberId: waPhoneId,
             accessToken: waAccessToken.trim() || undefined
           })
         });
         setWaAccessToken('');
       }
-      const res = await fetch('/api/channels/whatsapp/verify', { method: 'POST' });
+      const res = await fetch('/api/channels/whatsapp/verify', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ sessionId: targetId })
+      });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Verifikasi WhatsApp Graph API gagal.');
       applyStatusPayload(data.status, false);
       setFeedback({
         type: 'success',
-        text: `WhatsApp Cloud terverifikasi: ${data.phone?.verified_name || 'Business'} (${data.phone?.display_phone_number || waPhoneId}).`
+        text: `WhatsApp "${data.session?.label}" terverifikasi: ${data.phone?.verified_name || 'Business'} (${data.phone?.display_phone_number || waPhoneId}).`
       });
     } catch (err: any) {
       setFeedback({ type: 'error', text: err.message });
     } finally {
       setWaVerifying(false);
+    }
+  };
+
+  // Hermes 24/7 Piggyback Bridge Actions
+  const saveHermesConfig = async (clearKey = false) => {
+    setHbSaving(true);
+    setFeedback(null);
+    try {
+      const res = await fetch('/api/hermes/bridge/config', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          enabled: hbEnabled,
+          hermesApiUrl: hbApiUrl.trim(),
+          hermesApiKey: !clearKey && hbApiKeyInput.trim() ? hbApiKeyInput.trim() : undefined,
+          clearHermesApiKey: clearKey,
+          autoStartZeroOnGatewayBoot: hbAutoStart,
+          mirrorGatewayTurns: hbMirrorTurns,
+          commandPrefix: hbCommandPrefix.trim(),
+          defaultAgent: hbDefaultAgent
+        })
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Gagal menyimpan konfigurasi Hermes Bridge.');
+      setHermesStatus(data.status);
+      setHbApiKeyInput('');
+      setFeedback({ type: 'success', text: 'Konfigurasi Hermes 24/7 Bridge tersimpan di server.' });
+    } catch (err: any) {
+      setFeedback({ type: 'error', text: err.message });
+    } finally {
+      setHbSaving(false);
+    }
+  };
+
+  const installHermesLocal = async () => {
+    setHbInstalling(true);
+    setFeedback(null);
+    try {
+      const res = await fetch('/api/hermes/bridge/install', { method: 'POST' });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Gagal memasang hook & plugin ke ~/.hermes/.');
+      setHermesStatus(data.status);
+      if (showBundleDrawer) {
+        await loadHermesBundle();
+      }
+      setFeedback({
+        type: 'success',
+        text: `Hook "zero-piggyback" & Plugin "zero-bridge" terpasang di ${data.status?.localInstall?.hermesHomePath}. Aktifkan dengan: hermes plugins enable zero-bridge`
+      });
+    } catch (err: any) {
+      setFeedback({ type: 'error', text: err.message });
+    } finally {
+      setHbInstalling(false);
+    }
+  };
+
+  const uninstallHermesLocal = async () => {
+    setHbInstalling(true);
+    setFeedback(null);
+    try {
+      const res = await fetch('/api/hermes/bridge/uninstall', { method: 'POST' });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Gagal mencabut hook & plugin Hermes.');
+      setHermesStatus(data.status);
+      setFeedback({ type: 'success', text: 'Hook zero-piggyback & plugin zero-bridge telah dicabut dari ~/.hermes/.' });
+    } catch (err: any) {
+      setFeedback({ type: 'error', text: err.message });
+    } finally {
+      setHbInstalling(false);
+    }
+  };
+
+  const rotateHermesSecret = async () => {
+    setHbRotating(true);
+    setFeedback(null);
+    try {
+      const res = await fetch('/api/hermes/bridge/rotate-secret', { method: 'POST' });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Gagal merotasi secret bridge.');
+      setHermesStatus(data.status);
+      setRotatedSecretOnce(data.newSecret || null);
+      setFeedback({
+        type: 'success',
+        text: 'Bridge secret baru dibuat dan otomatis disinkronkan jika hook lokal terpasang.'
+      });
+    } catch (err: any) {
+      setFeedback({ type: 'error', text: err.message });
+    } finally {
+      setHbRotating(false);
+    }
+  };
+
+  const loadHermesBundle = async () => {
+    try {
+      const res = await fetch('/api/hermes/bridge/bundle');
+      const data: HermesBundlePayload = await res.json();
+      if (res.ok) setHbBundle(data);
+    } catch {
+      // Ignore error
+    }
+  };
+
+  const toggleBundleDrawer = async () => {
+    const next = !showBundleDrawer;
+    setShowBundleDrawer(next);
+    if (next && !hbBundle) {
+      await loadHermesBundle();
+    }
+  };
+
+  const testHermesRelay = async () => {
+    if (!hbRelayPrompt.trim()) return;
+    setHbRelaying(true);
+    setHbRelayReply(null);
+    try {
+      const res = await fetch('/api/hermes/bridge/relay', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ prompt: hbRelayPrompt.trim() })
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Gagal menghubungi Hermes API Server.');
+      setHbRelayReply({ ok: true, text: data.reply || 'OK' });
+      fetchHermesStatus(false);
+    } catch (err: any) {
+      setHbRelayReply({ ok: false, text: err.message });
+    } finally {
+      setHbRelaying(false);
     }
   };
 
@@ -381,8 +804,18 @@ export const MessagingHub: React.FC<MessagingHubProps> = ({ onJobsUpdated }) => 
         composeChannel === 'telegram' ? '/api/channels/telegram/send' : '/api/channels/whatsapp/send';
       const payload =
         composeChannel === 'telegram'
-          ? { chatId: composeTarget.trim(), message: composeText.trim(), useAi: composeWithAi }
-          : { to: composeTarget.trim(), message: composeText.trim(), useAi: composeWithAi };
+          ? {
+              sessionId: composeSessionId || undefined,
+              chatId: composeTarget.trim(),
+              message: composeText.trim(),
+              useAi: composeWithAi
+            }
+          : {
+              sessionId: composeSessionId || undefined,
+              to: composeTarget.trim(),
+              message: composeText.trim(),
+              useAi: composeWithAi
+            };
 
       const res = await fetch(endpoint, {
         method: 'POST',
@@ -412,73 +845,139 @@ export const MessagingHub: React.FC<MessagingHubProps> = ({ onJobsUpdated }) => 
   const clearHistory = async () => {
     try {
       await fetch('/api/channels/messages', { method: 'DELETE' });
-      setSelectedPeerKey(null);
+      setSelectedThreadKey(null);
       await fetchChannelsStatus(false);
     } catch {
       // Ignore transient error
     }
   };
 
-  const tg = statusData?.telegram;
-  const wa = statusData?.whatsapp;
+  const pollingCount = tgSessions.filter((s) => s.pollingActive).length;
+  const configuredTgCount = tgSessions.filter((s) => s.configured).length;
+  const configuredWaCount = waSessions.filter((s) => s.configured).length;
+  const verifiedWaCount = waSessions.filter((s) => Boolean(s.verifiedName)).length;
+
+  const allSessionsForFilter = [
+    ...tgSessions.map((s) => ({ id: s.id, label: `TG · ${s.label}` })),
+    ...waSessions.map((s) => ({ id: s.id, label: `WA · ${s.label}` })),
+    ...((statusData?.messages || []).some((m) => m.sessionId === 'hermes-bridge')
+      ? [{ id: 'hermes-bridge', label: 'HM · Hermes Relay' }]
+      : [])
+  ];
+
+  const hermesInstalledBoth = Boolean(
+    hermesStatus?.localInstall?.hookInstalled && hermesStatus?.localInstall?.pluginInstalled
+  );
+  const hermesStatusBadgeText = hermesStatus?.daemonOnline
+    ? 'Daemon Online'
+    : hermesInstalledBoth
+      ? 'Hook Terpasang'
+      : hermesStatus?.localInstall?.hermesHomeExists
+        ? '~/.hermes Siap'
+        : 'Standby';
+  const hermesStatusColor = hermesStatus?.daemonOnline
+    ? 'text-emerald-400'
+    : hermesInstalledBoth
+      ? 'text-violet-400'
+      : 'text-slate-400';
+
+  const composerSessions = composeChannel === 'telegram' ? tgSessions : waSessions;
+  const currentThreadLabel = useMemo(() => {
+    if (!selectedThreadKey) return 'Aliran Pesan Lintas Kanal';
+    const parts = selectedThreadKey.split(':');
+    const peer = parts.slice(2).join(':') || parts[1] || '';
+    const match = threads.find((t) => t.key === selectedThreadKey);
+    return match ? `${match.peerName} (${match.sessionLabel})` : `Percakapan ${peer}`;
+  }, [selectedThreadKey, threads]);
 
   return (
     <div className="flex-1 flex flex-col gap-5">
       {/* Executive Channels Summary Bar */}
-      <section className="rounded-xl bg-slate-900/70 border border-slate-800 p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-        <div className="space-y-1.5 max-w-2xl">
+      <section className="rounded-xl bg-slate-900/70 border border-slate-800 p-5 flex flex-col xl:flex-row xl:items-center justify-between gap-4">
+        <div className="space-y-1.5 max-w-xl">
           <div className="flex items-center gap-2 text-xs font-medium text-cyan-400">
             <MessageSquare className="w-4 h-4" />
-            <span>Omnichannel Messaging Hub</span>
+            <span>Multi-Session Omnichannel & 24/7 Piggyback</span>
             <span className="text-slate-600" aria-hidden="true">·</span>
-            <span className="text-slate-400 font-normal">Telegram Bot API & WhatsApp Business Cloud</span>
+            <span className="text-slate-400 font-normal">Telegram, Meta Cloud & Hermes Gateway</span>
           </div>
           <h2 className="text-xl md:text-2xl font-bold tracking-tight text-white">
-            Komunikasi Terpadu Lintas Platform
+            Komunikasi Terpadu Multi-Session
           </h2>
           <p className="text-xs md:text-sm text-slate-400 leading-relaxed">
-            Hubungkan Telegram dan WhatsApp langsung ke ZERO Auto-Orchestrator, Hermes Agent, dan DeepAI Code dengan manajemen allowlist serta kredensial tersimpan aman di server.
+            Jalankan banyak bot Telegram paralel, multi-nomor WhatsApp Cloud API, atau bonceng daemon <span className="font-mono text-slate-300">hermes gateway</span> agar ZERO selalu Online & Respon 24/7 tanpa QR ulang.
           </p>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 shrink-0">
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 shrink-0">
           <button
             type="button"
-            onClick={() => setActiveConfigTab('telegram')}
+            onClick={() => {
+              setActiveConfigTab('telegram');
+              setShowNewSessionForm(false);
+            }}
             className={`text-left px-4 py-3 rounded-xl border transition-colors ${
               activeConfigTab === 'telegram'
                 ? 'bg-slate-950 border-sky-500/60'
                 : 'bg-slate-950/70 border-slate-800 hover:border-slate-700'
             }`}
           >
-            <div className="flex items-center justify-between gap-4">
-              <span className="text-xs font-semibold text-white">Telegram Bot</span>
-              <span className={`text-[11px] font-mono ${tg?.pollingActive ? 'text-emerald-400' : tg?.configured ? 'text-sky-400' : 'text-slate-400'}`}>
-                {tg?.pollingActive ? 'Polling Active' : tg?.configured ? 'Configured' : 'Not Connected'}
+            <div className="flex items-center justify-between gap-3">
+              <span className="text-xs font-semibold text-white">Telegram Bots</span>
+              <span className={`text-[11px] font-mono tabular-nums ${pollingCount > 0 ? 'text-emerald-400' : configuredTgCount > 0 ? 'text-sky-400' : 'text-slate-400'}`}>
+                {pollingCount > 0 ? `${pollingCount} Polling` : configuredTgCount > 0 ? `${configuredTgCount} Siap` : 'Standby'}
               </span>
             </div>
-            <div className="text-[11px] font-mono text-slate-400 mt-1 truncate max-w-[200px]">
-              {tg?.botUsername || (tg?.configured ? `Token ${tg.maskedToken}` : 'BotFather API')}
+            <div className="text-[11px] font-mono tabular-nums text-slate-400 mt-1 truncate max-w-[190px]">
+              {tgSessions.length} Bot · {activeTgSession?.botUsername || activeTgSession?.label || 'BotFather API'}
             </div>
           </button>
 
           <button
             type="button"
-            onClick={() => setActiveConfigTab('whatsapp')}
+            onClick={() => {
+              setActiveConfigTab('whatsapp');
+              setShowNewSessionForm(false);
+            }}
             className={`text-left px-4 py-3 rounded-xl border transition-colors ${
               activeConfigTab === 'whatsapp'
                 ? 'bg-slate-950 border-emerald-500/60'
                 : 'bg-slate-950/70 border-slate-800 hover:border-slate-700'
             }`}
           >
-            <div className="flex items-center justify-between gap-4">
+            <div className="flex items-center justify-between gap-3">
               <span className="text-xs font-semibold text-white">WhatsApp Cloud</span>
-              <span className={`text-[11px] font-mono ${wa?.verifiedName ? 'text-emerald-400' : wa?.configured ? 'text-cyan-400' : 'text-slate-400'}`}>
-                {wa?.verifiedName ? 'Verified' : wa?.configured ? 'Configured' : 'Standby'}
+              <span className={`text-[11px] font-mono tabular-nums ${verifiedWaCount > 0 ? 'text-emerald-400' : configuredWaCount > 0 ? 'text-cyan-400' : 'text-slate-400'}`}>
+                {verifiedWaCount > 0 ? `${verifiedWaCount} Verified` : configuredWaCount > 0 ? `${configuredWaCount} Siap` : 'Standby'}
               </span>
             </div>
-            <div className="text-[11px] font-mono text-slate-400 mt-1 truncate max-w-[200px]">
-              {wa?.displayPhone || (wa?.phoneNumberId ? `ID ${wa.phoneNumberId}` : 'Meta Graph v21.0')}
+            <div className="text-[11px] font-mono tabular-nums text-slate-400 mt-1 truncate max-w-[190px]">
+              {waSessions.length} Nomor · {activeWaSession?.displayPhone || activeWaSession?.label || 'Meta Graph v21.0'}
+            </div>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setActiveConfigTab('hermes');
+              setShowNewSessionForm(false);
+            }}
+            className={`text-left px-4 py-3 rounded-xl border transition-colors ${
+              activeConfigTab === 'hermes'
+                ? 'bg-slate-950 border-violet-500/60'
+                : 'bg-slate-950/70 border-slate-800 hover:border-slate-700'
+            }`}
+          >
+            <div className="flex items-center justify-between gap-3">
+              <span className="text-xs font-semibold text-white">Hermes 24/7</span>
+              <span className={`text-[11px] font-mono tabular-nums ${hermesStatusColor}`}>
+                {hermesStatusBadgeText}
+              </span>
+            </div>
+            <div className="text-[11px] font-mono tabular-nums text-slate-400 mt-1 truncate max-w-[190px]">
+              {hermesStatus?.localInstall?.hasWhatsAppSession
+                ? 'WA Baileys Terdeteksi · Piggyback'
+                : 'Hook & Plugin ~/.hermes/'}
             </div>
           </button>
         </div>
@@ -513,7 +1012,7 @@ export const MessagingHub: React.FC<MessagingHubProps> = ({ onJobsUpdated }) => 
 
       {/* Main 3-Column Operations Grid */}
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 flex-1 min-h-[640px]">
-        {/* Left Column: Directory & Thread Filters */}
+        {/* Left Column: Directory & Multi-Session Thread Filters */}
         <aside className="xl:col-span-3 rounded-xl bg-slate-900/70 border border-slate-800 flex flex-col overflow-hidden">
           <div className="p-4 border-b border-slate-800 space-y-3">
             <div className="flex items-center justify-between">
@@ -528,20 +1027,22 @@ export const MessagingHub: React.FC<MessagingHubProps> = ({ onJobsUpdated }) => 
               </button>
             </div>
 
-            <div className="grid grid-cols-3 gap-1 p-1 rounded-lg bg-slate-950 border border-slate-800">
+            <div className="grid grid-cols-4 gap-1 p-1 rounded-lg bg-slate-950 border border-slate-800">
               {[
                 { id: 'all', label: 'Semua' },
-                { id: 'telegram', label: 'Telegram' },
-                { id: 'whatsapp', label: 'WhatsApp' }
+                { id: 'telegram', label: 'TG' },
+                { id: 'whatsapp', label: 'WA' },
+                { id: 'hermes', label: 'Hermes' }
               ].map((item) => (
                 <button
                   key={item.id}
                   type="button"
                   onClick={() => {
                     setChannelFilter(item.id as any);
-                    setSelectedPeerKey(null);
+                    setSessionFilter('all');
+                    setSelectedThreadKey(null);
                   }}
-                  className={`py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                  className={`py-1.5 text-[11px] font-medium rounded-md transition-colors whitespace-nowrap ${
                     channelFilter === item.id
                       ? 'bg-slate-800 text-white shadow-sm'
                       : 'text-slate-400 hover:text-slate-200'
@@ -552,13 +1053,30 @@ export const MessagingHub: React.FC<MessagingHubProps> = ({ onJobsUpdated }) => 
               ))}
             </div>
 
+            {allSessionsForFilter.length > 1 && (
+              <select
+                value={sessionFilter}
+                onChange={(e) => {
+                  setSessionFilter(e.target.value);
+                  setSelectedThreadKey(null);
+                }}
+                aria-label="Filter berdasarkan session bot"
+                className="w-full bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-2 text-xs text-slate-200 focus:outline-none focus:border-cyan-500"
+              >
+                <option value="all">Semua Session ({allSessionsForFilter.length})</option>
+                {allSessionsForFilter.map((s) => (
+                  <option key={s.id} value={s.id}>{s.label}</option>
+                ))}
+              </select>
+            )}
+
             <div className="relative">
               <Search className="w-3.5 h-3.5 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
               <input
                 type="text"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Cari Chat ID, nomor, pesan..."
+                placeholder="Cari session, Chat ID, pesan..."
                 className="w-full bg-slate-950 border border-slate-800 rounded-lg pl-8 pr-3 py-2 text-xs text-slate-200 placeholder:text-slate-500 focus:outline-none focus:border-cyan-500"
               />
             </div>
@@ -580,12 +1098,12 @@ export const MessagingHub: React.FC<MessagingHubProps> = ({ onJobsUpdated }) => 
               </div>
             ) : (
               threads.map((thread) => {
-                const isSelected = selectedPeerKey === thread.key;
+                const isSelected = selectedThreadKey === thread.key;
                 return (
                   <button
                     key={thread.key}
                     type="button"
-                    onClick={() => selectThread(thread.channel, thread.peerId)}
+                    onClick={() => selectThread(thread.channel, thread.sessionId, thread.peerId)}
                     className={`w-full text-left p-3.5 transition-colors ${
                       isSelected ? 'bg-slate-800/70' : 'hover:bg-slate-800/30'
                     }`}
@@ -596,10 +1114,20 @@ export const MessagingHub: React.FC<MessagingHubProps> = ({ onJobsUpdated }) => 
                         {new Date(thread.lastTime).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
                       </span>
                     </div>
-                    <div className="flex items-center gap-1.5 text-[11px] text-slate-400 mt-0.5">
-                      <span className={thread.channel === 'telegram' ? 'text-sky-400' : 'text-emerald-400'}>
-                        {thread.channel === 'telegram' ? 'Telegram' : 'WhatsApp'}
+                    <div className="flex items-center gap-1.5 text-[11px] text-slate-400 mt-0.5 truncate">
+                      <span
+                        className={
+                          thread.channel === 'telegram'
+                            ? 'text-sky-400'
+                            : thread.channel === 'whatsapp'
+                              ? 'text-emerald-400'
+                              : 'text-violet-400'
+                        }
+                      >
+                        {thread.channel === 'telegram' ? 'TG' : thread.channel === 'whatsapp' ? 'WA' : 'HM'}
                       </span>
+                      <span aria-hidden="true">·</span>
+                      <span className="text-slate-300 truncate">{thread.sessionLabel}</span>
                       <span aria-hidden="true">·</span>
                       <span className="font-mono tabular-nums truncate">{thread.peerId}</span>
                     </div>
@@ -615,9 +1143,7 @@ export const MessagingHub: React.FC<MessagingHubProps> = ({ onJobsUpdated }) => 
         <section className="xl:col-span-5 rounded-xl bg-slate-900/70 border border-slate-800 flex flex-col overflow-hidden">
           <div className="px-4 py-3.5 border-b border-slate-800 flex items-center justify-between gap-3">
             <div className="min-w-0">
-              <h3 className="text-sm font-semibold text-white truncate">
-                {selectedPeerKey ? `Percakapan ${selectedPeerKey.split(':')[1]}` : 'Aliran Pesan Lintas Kanal'}
-              </h3>
+              <h3 className="text-sm font-semibold text-white truncate">{currentThreadLabel}</h3>
               <div className="flex items-center gap-2 text-[11px] text-slate-400 mt-0.5">
                 <span className="tabular-nums">{visibleMessages.length} pesan</span>
                 <span aria-hidden="true">·</span>
@@ -626,10 +1152,10 @@ export const MessagingHub: React.FC<MessagingHubProps> = ({ onJobsUpdated }) => 
             </div>
 
             <div className="flex items-center gap-2 shrink-0">
-              {selectedPeerKey && (
+              {selectedThreadKey && (
                 <button
                   type="button"
-                  onClick={() => setSelectedPeerKey(null)}
+                  onClick={() => setSelectedThreadKey(null)}
                   className="px-2.5 py-1.5 rounded-lg border border-slate-700 text-xs text-slate-300 hover:text-white hover:bg-slate-800"
                 >
                   Semua Thread
@@ -654,7 +1180,7 @@ export const MessagingHub: React.FC<MessagingHubProps> = ({ onJobsUpdated }) => 
                 <MessageSquare className="w-7 h-7 text-slate-600" />
                 <p className="text-sm font-medium text-slate-300">Siap Menerima & Mengirim Pesan</p>
                 <p className="text-xs text-slate-500 max-w-sm leading-relaxed">
-                  Aktifkan Long-Polling Telegram untuk menerima chat langsung ke komputer Anda, atau kirim pesan keluar ke Chat ID / WhatsApp menggunakan komposer di bawah.
+                  Pilih atau tambahkan session Telegram/WhatsApp di panel kanan, lalu aktifkan polling atau webhook untuk menerima pesan secara otomatis.
                 </p>
               </div>
             ) : (
@@ -662,10 +1188,24 @@ export const MessagingHub: React.FC<MessagingHubProps> = ({ onJobsUpdated }) => 
                 const isOutbound = msg.direction === 'outbound';
                 return (
                   <div key={msg.id} className={`flex flex-col ${isOutbound ? 'items-end' : 'items-start'}`}>
-                    <div className="flex items-center gap-2 text-[11px] text-slate-400 mb-1">
-                      <span className={msg.channel === 'telegram' ? 'text-sky-400 font-medium' : 'text-emerald-400 font-medium'}>
-                        {msg.channel === 'telegram' ? 'Telegram' : 'WhatsApp'}
+                    <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-400 mb-1">
+                      <span
+                        className={
+                          msg.channel === 'telegram'
+                            ? 'text-sky-400 font-medium'
+                            : msg.channel === 'whatsapp'
+                              ? 'text-emerald-400 font-medium'
+                              : 'text-violet-400 font-medium'
+                        }
+                      >
+                        {msg.channel === 'telegram' ? 'Telegram' : msg.channel === 'whatsapp' ? 'WhatsApp' : 'Hermes'}
                       </span>
+                      {msg.sessionLabel && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span className="text-slate-300">{msg.sessionLabel}</span>
+                        </>
+                      )}
                       <span aria-hidden="true">·</span>
                       <span>{isOutbound ? `Ke ${msg.peerName}` : msg.peerName}</span>
                       <span aria-hidden="true">·</span>
@@ -713,7 +1253,7 @@ export const MessagingHub: React.FC<MessagingHubProps> = ({ onJobsUpdated }) => 
           {/* Direct Dispatch Composer */}
           <div className="p-4 border-t border-slate-800 bg-slate-900/90 space-y-3">
             <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
-              <div className="sm:col-span-4 flex p-1 rounded-lg bg-slate-950 border border-slate-800">
+              <div className="sm:col-span-5 flex p-1 rounded-lg bg-slate-950 border border-slate-800">
                 <button
                   type="button"
                   onClick={() => setComposeChannel('telegram')}
@@ -734,18 +1274,35 @@ export const MessagingHub: React.FC<MessagingHubProps> = ({ onJobsUpdated }) => 
                 </button>
               </div>
 
-              <input
-                type="text"
-                value={composeTarget}
-                onChange={(e) => setComposeTarget(e.target.value)}
-                placeholder={
-                  composeChannel === 'telegram'
-                    ? 'Chat ID Telegram (mis. 123456789)'
-                    : 'No. WhatsApp E.164 (mis. 6281234567890)'
-                }
-                className="sm:col-span-8 bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-xs font-mono text-white placeholder:text-slate-500 focus:outline-none focus:border-cyan-500"
-              />
+              <select
+                value={composeSessionId}
+                onChange={(e) => setComposeSessionId(e.target.value)}
+                aria-label="Pilih session pengirim"
+                className="sm:col-span-7 bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-2 text-xs text-slate-200 focus:outline-none focus:border-cyan-500"
+              >
+                {composerSessions.length === 0 ? (
+                  <option value="">Belum ada session</option>
+                ) : (
+                  composerSessions.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.label} {s.configured ? '(Siap)' : '(Belum token)'}
+                    </option>
+                  ))
+                )}
+              </select>
             </div>
+
+            <input
+              type="text"
+              value={composeTarget}
+              onChange={(e) => setComposeTarget(e.target.value)}
+              placeholder={
+                composeChannel === 'telegram'
+                  ? 'Chat ID Telegram tujuan (mis. 123456789)'
+                  : 'No. WhatsApp E.164 tujuan (mis. 6281234567890)'
+              }
+              className="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-xs font-mono text-white placeholder:text-slate-500 focus:outline-none focus:border-cyan-500"
+            />
 
             <div className="flex items-center justify-between gap-2 text-xs">
               <label className="flex items-center gap-2 text-slate-300 cursor-pointer select-none">
@@ -785,181 +1342,351 @@ export const MessagingHub: React.FC<MessagingHubProps> = ({ onJobsUpdated }) => 
           </div>
         </section>
 
-        {/* Right Column: Channel Configuration & Security Inspector */}
+        {/* Right Column: Multi-Session Config & Hermes 24/7 Piggyback Inspector */}
         <aside className="xl:col-span-4 rounded-xl bg-slate-900/70 border border-slate-800 flex flex-col overflow-hidden">
-          <div className="p-3 border-b border-slate-800 grid grid-cols-2 gap-1.5 bg-slate-900">
+          <div className="p-3 border-b border-slate-800 grid grid-cols-3 gap-1.5 bg-slate-900">
             <button
               type="button"
-              onClick={() => setActiveConfigTab('telegram')}
-              className={`py-2 px-3 rounded-lg text-xs font-semibold transition-colors flex items-center justify-center gap-2 ${
+              onClick={() => {
+                setActiveConfigTab('telegram');
+                setShowNewSessionForm(false);
+              }}
+              className={`py-2 px-2 rounded-lg text-[11px] font-semibold transition-colors flex items-center justify-center gap-1.5 whitespace-nowrap ${
                 activeConfigTab === 'telegram'
                   ? 'bg-sky-500 text-slate-950'
                   : 'bg-slate-950 text-slate-300 hover:bg-slate-800 border border-slate-800'
               }`}
             >
               <Bot className="w-3.5 h-3.5" />
-              <span>Telegram Bot API</span>
+              <span>TG ({tgSessions.length})</span>
             </button>
             <button
               type="button"
-              onClick={() => setActiveConfigTab('whatsapp')}
-              className={`py-2 px-3 rounded-lg text-xs font-semibold transition-colors flex items-center justify-center gap-2 ${
+              onClick={() => {
+                setActiveConfigTab('whatsapp');
+                setShowNewSessionForm(false);
+              }}
+              className={`py-2 px-2 rounded-lg text-[11px] font-semibold transition-colors flex items-center justify-center gap-1.5 whitespace-nowrap ${
                 activeConfigTab === 'whatsapp'
                   ? 'bg-emerald-500 text-slate-950'
                   : 'bg-slate-950 text-slate-300 hover:bg-slate-800 border border-slate-800'
               }`}
             >
               <Phone className="w-3.5 h-3.5" />
-              <span>WhatsApp Cloud API</span>
+              <span>WA ({waSessions.length})</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setActiveConfigTab('hermes');
+                setShowNewSessionForm(false);
+              }}
+              className={`py-2 px-2 rounded-lg text-[11px] font-semibold transition-colors flex items-center justify-center gap-1.5 whitespace-nowrap ${
+                activeConfigTab === 'hermes'
+                  ? 'bg-violet-500 text-slate-950'
+                  : 'bg-slate-950 text-slate-300 hover:bg-slate-800 border border-slate-800'
+              }`}
+            >
+              <Link2 className="w-3.5 h-3.5" />
+              <span>Hermes 24/7</span>
             </button>
           </div>
 
-          <div className="flex-1 overflow-y-auto p-4 space-y-4">
-            {activeConfigTab === 'telegram' ? (
-              <>
-                <div className="flex items-center justify-between text-xs border-b border-slate-800 pb-3">
-                  <div className="space-y-0.5">
-                    <div className="font-semibold text-white">Koneksi Long-Polling Lokal</div>
-                    <div className="text-[11px] text-slate-400">
-                      Berjalan langsung di PC Windows tanpa perlu domain publik.
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={toggleTelegramPolling}
-                    disabled={tgPollingLoading}
-                    className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors flex items-center gap-1.5 shrink-0 ${
-                      tg?.pollingActive
-                        ? 'bg-rose-500/20 text-rose-300 border border-rose-500/40 hover:bg-rose-500/30'
-                        : 'bg-emerald-500 text-slate-950 hover:bg-emerald-400'
-                    }`}
-                  >
-                    <Power className="w-3.5 h-3.5" />
-                    <span>{tgPollingLoading ? '...' : tg?.pollingActive ? 'Stop Polling' : 'Start Polling'}</span>
-                  </button>
-                </div>
+          {activeConfigTab !== 'hermes' && (
+            <div className="px-4 py-3 border-b border-slate-800 bg-slate-950/60 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-medium text-slate-400">
+                  Session Aktif ({activeConfigTab === 'telegram' ? 'Bot Telegram' : 'Nomor WhatsApp'})
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setShowNewSessionForm((prev) => !prev)}
+                  className="px-2.5 py-1 rounded-md bg-slate-800 hover:bg-slate-700 text-xs font-medium text-cyan-300 flex items-center gap-1 transition-colors whitespace-nowrap"
+                >
+                  {showNewSessionForm ? <X className="w-3 h-3" /> : <Plus className="w-3 h-3" />}
+                  <span>{showNewSessionForm ? 'Batal' : activeConfigTab === 'telegram' ? 'Bot Baru' : 'Nomor Baru'}</span>
+                </button>
+              </div>
 
-                {tg?.lastError && (
-                  <div className="p-2.5 rounded-lg bg-rose-950/40 border border-rose-500/40 text-[11px] text-rose-200">
-                    Error terakhir: {tg.lastError}
-                  </div>
-                )}
-
-                <div className="space-y-1.5">
-                  <div className="flex items-center justify-between">
-                    <label className="text-xs font-medium text-slate-300">Bot Token (@BotFather)</label>
-                    {tg?.configured && (
-                      <span className="text-[11px] font-mono text-emerald-400">Tersimpan ({tg.maskedToken})</span>
-                    )}
-                  </div>
-                  <input
-                    type="password"
-                    value={tgTokenInput}
-                    onChange={(e) => setTgTokenInput(e.target.value)}
-                    placeholder={tg?.configured ? 'Kosongkan untuk tetap memakai token tersimpan' : '123456789:AAH...'}
-                    className="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-xs font-mono text-white placeholder:text-slate-500 focus:outline-none focus:border-sky-500"
-                  />
-                </div>
-
-                <div className="space-y-1.5">
-                  <label className="text-xs font-medium text-slate-300">Agen Default untuk Telegram</label>
-                  <select
-                    value={tgDefaultAgent}
-                    onChange={(e) => setTgDefaultAgent(e.target.value as AgentOption)}
-                    className="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-xs text-white focus:outline-none focus:border-sky-500"
-                  >
-                    <option value="auto">Auto-Orchestrator (Rekomendasi)</option>
-                    <option value="ZERO Core">ZERO Core (Voice & OS)</option>
-                    <option value="Hermes Agent">Hermes Agent (Deep Reasoning)</option>
-                    <option value="DeepAI Code">DeepAI Code (Coding & Debug)</option>
-                  </select>
-                </div>
-
-                <div className="space-y-1.5">
-                  <label className="text-xs font-medium text-slate-300">Allowlist Chat ID (Opsional)</label>
+              {showNewSessionForm && (
+                <form onSubmit={handleCreateSession} className="flex items-center gap-2">
                   <input
                     type="text"
-                    value={tgAllowedIds}
-                    onChange={(e) => setTgAllowedIds(e.target.value)}
-                    placeholder="Pisahkan koma, mis. 12345678, 98765432"
-                    className="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-xs font-mono text-white placeholder:text-slate-500 focus:outline-none focus:border-sky-500"
+                    value={newSessionLabel}
+                    onChange={(e) => setNewSessionLabel(e.target.value)}
+                    placeholder={activeConfigTab === 'telegram' ? 'Nama bot (mis. Bot Support)' : 'Label nomor (mis. WA Sales)'}
+                    className="flex-1 bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-cyan-500"
                   />
-                  <p className="text-[11px] text-slate-500">
-                    Jika diisi, hanya Chat ID terdaftar yang dapat memicu balasan AI.
-                  </p>
-                </div>
+                  <button
+                    type="submit"
+                    disabled={creatingSession}
+                    className="px-3 py-1.5 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-semibold text-xs whitespace-nowrap"
+                  >
+                    {creatingSession ? '...' : 'Buat'}
+                  </button>
+                </form>
+              )}
 
-                <label className="flex items-center justify-between p-3 rounded-lg bg-slate-950 border border-slate-800 cursor-pointer">
-                  <div>
-                    <div className="text-xs font-medium text-white">Auto-Reply Pesan Masuk</div>
-                    <div className="text-[11px] text-slate-400">Balas otomatis via Auto-Orchestrator + FreeLLMAPI</div>
-                  </div>
-                  <input
-                    type="checkbox"
-                    checked={tgAutoReply}
-                    onChange={(e) => setTgAutoReply(e.target.checked)}
-                    className="rounded border-slate-700 accent-sky-500"
-                  />
-                </label>
+              <div className="flex items-center gap-2">
+                <select
+                  value={activeConfigTab === 'telegram' ? activeTgSession?.id || '' : activeWaSession?.id || ''}
+                  onChange={(e) =>
+                    activeConfigTab === 'telegram'
+                      ? selectTelegramSession(e.target.value)
+                      : selectWhatsAppSession(e.target.value)
+                  }
+                  aria-label="Pilih session untuk dikonfigurasi"
+                  className="flex-1 bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-2 text-xs text-white focus:outline-none focus:border-cyan-500"
+                >
+                  {activeConfigTab === 'telegram' ? (
+                    tgSessions.length === 0 ? (
+                      <option value="">Belum ada session Telegram</option>
+                    ) : (
+                      tgSessions.map((s) => (
+                        <option key={s.id} value={s.id}>
+                          {s.label} {s.pollingActive ? '· Polling ON' : s.configured ? '· Token Siap' : '· Belum Token'}
+                        </option>
+                      ))
+                    )
+                  ) : waSessions.length === 0 ? (
+                    <option value="">Belum ada session WhatsApp</option>
+                  ) : (
+                    waSessions.map((s) => (
+                      <option key={s.id} value={s.id}>
+                        {s.label} {s.verifiedName ? `· ${s.verifiedName}` : s.configured ? '· Cloud Siap' : '· Standby'}
+                      </option>
+                    ))
+                  )}
+                </select>
 
-                <div className="grid grid-cols-2 gap-2.5 pt-1">
+                {activeConfigTab === 'telegram' && activeTgSession && (
                   <button
                     type="button"
-                    onClick={saveTelegramConfig}
-                    disabled={tgSaving}
-                    className="py-2 px-3 rounded-lg bg-sky-500 hover:bg-sky-400 text-slate-950 font-semibold text-xs transition-colors"
+                    onClick={() => handleDeleteSession('telegram', activeTgSession.id, activeTgSession.label)}
+                    title="Hapus session Telegram ini"
+                    className="p-2 rounded-lg bg-slate-950 border border-slate-800 text-slate-400 hover:text-rose-400 hover:border-rose-500/40 transition-colors shrink-0"
                   >
-                    {tgSaving ? 'Menyimpan...' : 'Simpan Config'}
+                    <Trash2 className="w-3.5 h-3.5" />
                   </button>
+                )}
+                {activeConfigTab === 'whatsapp' && activeWaSession && (
                   <button
                     type="button"
-                    onClick={verifyTelegramBot}
-                    disabled={tgVerifying}
-                    className="py-2 px-3 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-white font-medium text-xs transition-colors"
+                    onClick={() => handleDeleteSession('whatsapp', activeWaSession.id, activeWaSession.label)}
+                    title="Hapus session WhatsApp ini"
+                    className="p-2 rounded-lg bg-slate-950 border border-slate-800 text-slate-400 hover:text-rose-400 hover:border-rose-500/40 transition-colors shrink-0"
                   >
-                    {tgVerifying ? 'Memeriksa...' : 'Verifikasi Bot'}
+                    <Trash2 className="w-3.5 h-3.5" />
                   </button>
-                </div>
+                )}
+              </div>
+            </div>
+          )}
 
-                <div className="pt-3 border-t border-slate-800 space-y-2">
-                  <div className="flex items-center justify-between text-xs text-slate-300 font-medium">
-                    <span className="flex items-center gap-1.5">
-                      <Webhook className="w-3.5 h-3.5 text-sky-400" />
-                      <span>Webhook URL (Opsional untuk Server Publik)</span>
-                    </span>
+          <div className="flex-1 overflow-y-auto p-4 space-y-4">
+            {activeConfigTab === 'telegram' ? (
+              !activeTgSession ? (
+                <div className="py-10 text-center space-y-2 text-xs text-slate-400">
+                  <p>Belum ada session Telegram Bot.</p>
+                  <p className="text-slate-500">Klik tombol "Bot Baru" di atas untuk menambahkan bot pertama Anda.</p>
+                </div>
+              ) : (
+                <>
+                  <div className="flex items-center justify-between text-xs border-b border-slate-800 pb-3 gap-2">
+                    <div className="space-y-0.5 min-w-0">
+                      <div className="font-semibold text-white truncate">
+                        {activeTgSession.botName || activeTgSession.label}
+                        {activeTgSession.botUsername ? ` (${activeTgSession.botUsername})` : ''}
+                      </div>
+                      <div className="text-[11px] text-slate-400">
+                        Long-Polling paralel berjalan langsung tanpa domain publik.
+                      </div>
+                    </div>
                     <button
                       type="button"
-                      onClick={() => copyText('tg-webhook', `${originUrl}/api/channels/telegram/webhook`)}
-                      className="text-[11px] text-cyan-400 hover:text-cyan-300 flex items-center gap-1"
+                      onClick={toggleTelegramPolling}
+                      disabled={tgPollingLoading}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors flex items-center gap-1.5 shrink-0 ${
+                        activeTgSession.pollingActive
+                          ? 'bg-rose-500/20 text-rose-300 border border-rose-500/40 hover:bg-rose-500/30'
+                          : 'bg-emerald-500 text-slate-950 hover:bg-emerald-400'
+                      }`}
                     >
-                      {copiedKey === 'tg-webhook' ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
-                      <span>{copiedKey === 'tg-webhook' ? 'Disalin' : 'Salin'}</span>
+                      <Power className="w-3.5 h-3.5" />
+                      <span>{tgPollingLoading ? '...' : activeTgSession.pollingActive ? 'Stop Polling' : 'Start Polling'}</span>
                     </button>
                   </div>
-                  <div className="p-2.5 rounded-lg bg-slate-950 border border-slate-800 text-[11px] font-mono text-slate-400 truncate">
-                    {`${originUrl}/api/channels/telegram/webhook`}
+
+                  {activeTgSession.lastError && (
+                    <div className="p-2.5 rounded-lg bg-rose-950/40 border border-rose-500/40 text-[11px] text-rose-200">
+                      Error terakhir: {activeTgSession.lastError}
+                    </div>
+                  )}
+
+                  <div className="space-y-1.5">
+                    <label className="text-xs font-medium text-slate-300">Label Session</label>
+                    <input
+                      type="text"
+                      value={tgLabelInput}
+                      onChange={(e) => setTgLabelInput(e.target.value)}
+                      placeholder="Misal: Bot Utama / Bot Support"
+                      className="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-sky-500"
+                    />
                   </div>
-                </div>
-              </>
-            ) : (
-              <>
-                <div className="flex items-center justify-between text-xs border-b border-slate-800 pb-3">
-                  <div className="space-y-0.5">
-                    <div className="font-semibold text-white">Meta WhatsApp Business Cloud API</div>
-                    <div className="text-[11px] text-slate-400">
-                      Integrasi resmi Graph API v21.0 (bebas blokir Baileys 405).
+
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between">
+                      <label className="text-xs font-medium text-slate-300">Bot Token (@BotFather)</label>
+                      {activeTgSession.configured && (
+                        <span className="text-[11px] font-mono text-emerald-400">
+                          Tersimpan ({activeTgSession.maskedToken})
+                        </span>
+                      )}
+                    </div>
+                    <input
+                      type="password"
+                      value={tgTokenInput}
+                      onChange={(e) => setTgTokenInput(e.target.value)}
+                      placeholder={activeTgSession.configured ? 'Kosongkan untuk tetap memakai token tersimpan' : '123456789:AAH...'}
+                      className="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-xs font-mono text-white placeholder:text-slate-500 focus:outline-none focus:border-sky-500"
+                    />
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between">
+                      <label className="text-xs font-medium text-slate-300">Webhook Secret Token (Opsional)</label>
+                      {activeTgSession.hasWebhookSecret && (
+                        <span className="text-[10px] font-mono text-emerald-400">Aktif</span>
+                      )}
+                    </div>
+                    <input
+                      type="password"
+                      value={tgWebhookSecret}
+                      onChange={(e) => setTgWebhookSecret(e.target.value)}
+                      placeholder={activeTgSession.hasWebhookSecret ? 'Tersimpan aman di server' : 'Rahasia header webhook (opsional)'}
+                      className="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-xs font-mono text-white placeholder:text-slate-500 focus:outline-none focus:border-sky-500"
+                    />
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <label className="text-xs font-medium text-slate-300">Agen Default untuk Session Ini</label>
+                    <select
+                      value={tgDefaultAgent}
+                      onChange={(e) => setTgDefaultAgent(e.target.value as AgentOption)}
+                      className="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-xs text-white focus:outline-none focus:border-sky-500"
+                    >
+                      <option value="auto">Auto-Orchestrator (Rekomendasi)</option>
+                      <option value="ZERO Core">ZERO Core (Voice & OS)</option>
+                      <option value="Hermes Agent">Hermes Agent (Deep Reasoning)</option>
+                      <option value="DeepAI Code">DeepAI Code (Coding & Debug)</option>
+                    </select>
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <label className="text-xs font-medium text-slate-300">Allowlist Chat ID (Opsional)</label>
+                    <input
+                      type="text"
+                      value={tgAllowedIds}
+                      onChange={(e) => setTgAllowedIds(e.target.value)}
+                      placeholder="Pisahkan koma, mis. 12345678, 98765432"
+                      className="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-xs font-mono text-white placeholder:text-slate-500 focus:outline-none focus:border-sky-500"
+                    />
+                    <p className="text-[11px] text-slate-500">
+                      Kosongkan untuk mengizinkan semua pengirim, atau batasi ke Chat ID tertentu.
+                    </p>
+                  </div>
+
+                  <label className="flex items-center justify-between p-3 rounded-lg bg-slate-950 border border-slate-800 cursor-pointer">
+                    <div>
+                      <div className="text-xs font-medium text-white">Auto-Reply Pesan Masuk</div>
+                      <div className="text-[11px] text-slate-400">Balas otomatis via Auto-Orchestrator</div>
+                    </div>
+                    <input
+                      type="checkbox"
+                      checked={tgAutoReply}
+                      onChange={(e) => setTgAutoReply(e.target.checked)}
+                      className="rounded border-slate-700 accent-sky-500"
+                    />
+                  </label>
+
+                  <div className="grid grid-cols-2 gap-2.5 pt-1">
+                    <button
+                      type="button"
+                      onClick={saveTelegramConfig}
+                      disabled={tgSaving}
+                      className="py-2 px-3 rounded-lg bg-sky-500 hover:bg-sky-400 text-slate-950 font-semibold text-xs transition-colors"
+                    >
+                      {tgSaving ? 'Menyimpan...' : 'Simpan Config'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={verifyTelegramBot}
+                      disabled={tgVerifying}
+                      className="py-2 px-3 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-white font-medium text-xs transition-colors"
+                    >
+                      {tgVerifying ? 'Memeriksa...' : 'Verifikasi Bot'}
+                    </button>
+                  </div>
+
+                  <div className="pt-3 border-t border-slate-800 space-y-2">
+                    <div className="flex items-center justify-between text-xs text-slate-300 font-medium">
+                      <span className="flex items-center gap-1.5">
+                        <Webhook className="w-3.5 h-3.5 text-sky-400" />
+                        <span>Webhook URL Session Ini</span>
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => copyText('tg-webhook', `${originUrl}${activeTgSession.webhookPath}`)}
+                        className="text-[11px] text-cyan-400 hover:text-cyan-300 flex items-center gap-1"
+                      >
+                        {copiedKey === 'tg-webhook' ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
+                        <span>{copiedKey === 'tg-webhook' ? 'Disalin' : 'Salin'}</span>
+                      </button>
+                    </div>
+                    <div className="p-2.5 rounded-lg bg-slate-950 border border-slate-800 text-[11px] font-mono text-slate-400 truncate">
+                      {`${originUrl}${activeTgSession.webhookPath}`}
                     </div>
                   </div>
-                  <span className={`text-[11px] font-mono ${wa?.verifiedName ? 'text-emerald-400' : 'text-slate-400'}`}>
-                    {wa?.verifiedName || 'Graph v21.0'}
+                </>
+              )
+            ) : activeConfigTab === 'whatsapp' ? (
+              !activeWaSession ? (
+                <div className="py-10 text-center space-y-2 text-xs text-slate-400">
+                  <p>Belum ada session WhatsApp Cloud.</p>
+                  <p className="text-slate-500">Klik tombol "Nomor Baru" di atas untuk menambahkan nomor bisnis.</p>
+                </div>
+              ) : (
+                <>
+                <div className="flex items-center justify-between text-xs border-b border-slate-800 pb-3">
+                  <div className="space-y-0.5 min-w-0">
+                    <div className="font-semibold text-white truncate">
+                      {activeWaSession.verifiedName || activeWaSession.label}
+                    </div>
+                    <div className="text-[11px] text-slate-400">
+                      Integrasi resmi Meta Graph API v21.0 (multi-nomor).
+                    </div>
+                  </div>
+                  <span className={`text-[11px] font-mono shrink-0 ${activeWaSession.verifiedName ? 'text-emerald-400' : 'text-slate-400'}`}>
+                    {activeWaSession.displayPhone || 'Graph v21.0'}
                   </span>
                 </div>
 
-                {wa?.lastError && (
+                {activeWaSession.lastError && (
                   <div className="p-2.5 rounded-lg bg-rose-950/40 border border-rose-500/40 text-[11px] text-rose-200">
-                    Error terakhir: {wa.lastError}
+                    Error terakhir: {activeWaSession.lastError}
                   </div>
                 )}
+
+                <div className="space-y-1.5">
+                  <label className="text-xs font-medium text-slate-300">Label Session</label>
+                  <input
+                    type="text"
+                    value={waLabelInput}
+                    onChange={(e) => setWaLabelInput(e.target.value)}
+                    placeholder="Misal: WhatsApp Utama / WA Cabang"
+                    className="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-emerald-500"
+                  />
+                </div>
 
                 <div className="space-y-1.5">
                   <label className="text-xs font-medium text-slate-300">Phone Number ID (Meta Developer)</label>
@@ -975,15 +1702,17 @@ export const MessagingHub: React.FC<MessagingHubProps> = ({ onJobsUpdated }) => 
                 <div className="space-y-1.5">
                   <div className="flex items-center justify-between">
                     <label className="text-xs font-medium text-slate-300">Permanent Access Token</label>
-                    {wa?.hasAccessToken && (
-                      <span className="text-[11px] font-mono text-emerald-400">Tersimpan ({wa.maskedAccessToken})</span>
+                    {activeWaSession.hasAccessToken && (
+                      <span className="text-[11px] font-mono text-emerald-400">
+                        Tersimpan ({activeWaSession.maskedAccessToken})
+                      </span>
                     )}
                   </div>
                   <input
                     type="password"
                     value={waAccessToken}
                     onChange={(e) => setWaAccessToken(e.target.value)}
-                    placeholder={wa?.hasAccessToken ? 'Kosongkan untuk tetap memakai token tersimpan' : 'EAAG...'}
+                    placeholder={activeWaSession.hasAccessToken ? 'Kosongkan untuk tetap memakai token tersimpan' : 'EAAG...'}
                     className="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-xs font-mono text-white placeholder:text-slate-500 focus:outline-none focus:border-emerald-500"
                   />
                 </div>
@@ -992,22 +1721,22 @@ export const MessagingHub: React.FC<MessagingHubProps> = ({ onJobsUpdated }) => 
                   <div className="space-y-1.5">
                     <div className="flex items-center justify-between">
                       <label className="text-xs font-medium text-slate-300">Verify Token</label>
-                      {wa?.hasVerifyToken && (
-                        <span className="text-[10px] font-mono text-emerald-400">{wa.maskedVerifyToken}</span>
+                      {activeWaSession.hasVerifyToken && (
+                        <span className="text-[10px] font-mono text-emerald-400">{activeWaSession.maskedVerifyToken}</span>
                       )}
                     </div>
                     <input
                       type="password"
                       value={waVerifyToken}
                       onChange={(e) => setWaVerifyToken(e.target.value)}
-                      placeholder={wa?.hasVerifyToken ? 'Tersimpan' : 'Token bebas webhook'}
+                      placeholder={activeWaSession.hasVerifyToken ? 'Tersimpan' : 'Token webhook'}
                       className="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-xs font-mono text-white placeholder:text-slate-500 focus:outline-none focus:border-emerald-500"
                     />
                   </div>
                   <div className="space-y-1.5">
                     <div className="flex items-center justify-between">
                       <label className="text-xs font-medium text-slate-300">App Secret (HMAC)</label>
-                      {wa?.hasAppSecret && (
+                      {activeWaSession.hasAppSecret && (
                         <span className="text-[10px] font-mono text-emerald-400">Aktif</span>
                       )}
                     </div>
@@ -1015,14 +1744,14 @@ export const MessagingHub: React.FC<MessagingHubProps> = ({ onJobsUpdated }) => 
                       type="password"
                       value={waAppSecret}
                       onChange={(e) => setWaAppSecret(e.target.value)}
-                      placeholder={wa?.hasAppSecret ? 'Tersimpan' : 'Opsional'}
+                      placeholder={activeWaSession.hasAppSecret ? 'Tersimpan' : 'Opsional'}
                       className="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-xs font-mono text-white placeholder:text-slate-500 focus:outline-none focus:border-emerald-500"
                     />
                   </div>
                 </div>
 
                 <div className="space-y-1.5">
-                  <label className="text-xs font-medium text-slate-300">Agen Default untuk WhatsApp</label>
+                  <label className="text-xs font-medium text-slate-300">Agen Default untuk Session Ini</label>
                   <select
                     value={waDefaultAgent}
                     onChange={(e) => setWaDefaultAgent(e.target.value as AgentOption)}
@@ -1082,11 +1811,11 @@ export const MessagingHub: React.FC<MessagingHubProps> = ({ onJobsUpdated }) => 
                   <div className="flex items-center justify-between text-xs text-slate-300 font-medium">
                     <span className="flex items-center gap-1.5">
                       <Globe className="w-3.5 h-3.5 text-emerald-400" />
-                      <span>Callback URL untuk Meta App Dashboard</span>
+                      <span>Callback URL Session Ini</span>
                     </span>
                     <button
                       type="button"
-                      onClick={() => copyText('wa-webhook', `${originUrl}/api/channels/whatsapp/webhook`)}
+                      onClick={() => copyText('wa-webhook', `${originUrl}${activeWaSession.webhookPath}`)}
                       className="text-[11px] text-cyan-400 hover:text-cyan-300 flex items-center gap-1"
                     >
                       {copiedKey === 'wa-webhook' ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
@@ -1094,8 +1823,354 @@ export const MessagingHub: React.FC<MessagingHubProps> = ({ onJobsUpdated }) => 
                     </button>
                   </div>
                   <div className="p-2.5 rounded-lg bg-slate-950 border border-slate-800 text-[11px] font-mono text-slate-400 truncate">
-                    {`${originUrl}/api/channels/whatsapp/webhook`}
+                    {`${originUrl}${activeWaSession.webhookPath}`}
                   </div>
+                  <p className="text-[11px] text-slate-500 leading-relaxed">
+                    Webhook global <span className="font-mono text-slate-400">/api/channels/whatsapp/webhook</span> juga otomatis merutekan ke session yang sesuai berdasarkan <span className="font-mono text-slate-400">phone_number_id</span>.
+                  </p>
+                </div>
+                </>
+              )
+            ) : (
+              <>
+                <div className="flex items-center justify-between text-xs border-b border-slate-800 pb-3 gap-2">
+                  <div className="space-y-0.5 min-w-0">
+                    <div className="font-semibold text-white truncate">
+                      Hermes Gateway 24/7 Piggyback
+                    </div>
+                    <div className="text-[11px] text-slate-400">
+                      Menumpang daemon <span className="font-mono text-slate-300">hermes gateway</span> via Event Hook & Plugin.
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => fetchHermesStatus(false)}
+                    className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition-colors shrink-0"
+                    title="Segarkan deteksi lokal ~/.hermes/"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+
+                {/* Local Hermes Detection Grid */}
+                <div className="grid grid-cols-2 gap-2">
+                  <div className="p-2.5 rounded-lg bg-slate-950 border border-slate-800">
+                    <div className="text-[10px] text-slate-400">Hook zero-piggyback</div>
+                    <div className={`text-xs font-mono font-semibold mt-0.5 ${hermesStatus?.localInstall?.hookInstalled ? 'text-emerald-400' : 'text-slate-400'}`}>
+                      {hermesStatus?.localInstall?.hookInstalled ? 'Terpasang' : 'Belum'}
+                    </div>
+                  </div>
+                  <div className="p-2.5 rounded-lg bg-slate-950 border border-slate-800">
+                    <div className="text-[10px] text-slate-400">Plugin zero-bridge</div>
+                    <div className={`text-xs font-mono font-semibold mt-0.5 ${hermesStatus?.localInstall?.pluginInstalled ? 'text-emerald-400' : 'text-slate-400'}`}>
+                      {hermesStatus?.localInstall?.pluginInstalled ? 'Terpasang' : 'Belum'}
+                    </div>
+                  </div>
+                  <div className="p-2.5 rounded-lg bg-slate-950 border border-slate-800">
+                    <div className="text-[10px] text-slate-400">Hermes WA Baileys</div>
+                    <div className={`text-xs font-mono font-semibold mt-0.5 ${hermesStatus?.localInstall?.hasWhatsAppSession ? 'text-emerald-400' : 'text-slate-400'}`}>
+                      {hermesStatus?.localInstall?.hasWhatsAppSession ? 'Terdeteksi' : 'Tidak ada'}
+                    </div>
+                  </div>
+                  <div className="p-2.5 rounded-lg bg-slate-950 border border-slate-800">
+                    <div className="text-[10px] text-slate-400">Hermes API (:8642)</div>
+                    <div className={`text-xs font-mono font-semibold mt-0.5 ${hermesStatus?.daemonOnline ? 'text-emerald-400' : hermesStatus?.localInstall?.envFlags?.apiServerEnabled ? 'text-sky-400' : 'text-slate-400'}`}>
+                      {hermesStatus?.daemonOnline ? 'Online' : hermesStatus?.localInstall?.envFlags?.apiServerEnabled ? 'ENV Aktif' : 'Belum Aktif'}
+                    </div>
+                  </div>
+                </div>
+
+                {hermesStatus?.localInstall?.hermesHomePath && (
+                  <div className="p-2.5 rounded-lg bg-slate-950 border border-slate-800 text-[11px] space-y-1">
+                    <div className="flex items-center justify-between gap-2 text-slate-300">
+                      <span>Target ~/.hermes/</span>
+                      <span className="font-mono text-slate-400 truncate max-w-[200px]">
+                        {hermesStatus.localInstall.hermesHomePath}
+                      </span>
+                    </div>
+                    <div className="text-slate-500">
+                      {hermesStatus.daemonStatusText}
+                    </div>
+                    {hermesStatus.config.lastEventSummary && (
+                      <div className="text-violet-300 font-mono truncate">
+                        {hermesStatus.config.lastEventSummary}
+                      </div>
+                    )}
+                    {hermesStatus.config.lastError && (
+                      <div className="text-rose-400 truncate">
+                        {hermesStatus.config.lastError}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* One-Click Install / Uninstall & CLI Command */}
+                <div className="space-y-2">
+                  <div className="grid grid-cols-3 gap-2">
+                    <button
+                      type="button"
+                      onClick={installHermesLocal}
+                      disabled={hbInstalling}
+                      className="col-span-2 py-2 px-3 rounded-lg bg-violet-500 hover:bg-violet-400 disabled:opacity-50 text-slate-950 font-semibold text-xs transition-colors"
+                    >
+                      {hbInstalling ? 'Memproses...' : hermesInstalledBoth ? 'Update File ~/.hermes/' : 'Pasang ke ~/.hermes/'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={uninstallHermesLocal}
+                      disabled={hbInstalling || (!hermesStatus?.localInstall?.hookInstalled && !hermesStatus?.localInstall?.pluginInstalled)}
+                      className="py-2 px-3 rounded-lg bg-slate-950 hover:bg-slate-800 disabled:opacity-40 border border-slate-800 text-rose-300 font-medium text-xs transition-colors"
+                    >
+                      Cabut
+                    </button>
+                  </div>
+
+                  <p className="text-[11px] text-slate-400 leading-relaxed">
+                    Tombol <span className="text-slate-200 font-medium">Pasang</span> otomatis menulis hook &amp; plugin jika ZERO OS berjalan di laptop lokal. Dari preview cloud, salin bundle manual ke <span className="font-mono text-slate-300">~/.hermes/</span> laptop Anda.
+                  </p>
+
+                  <div className="p-2.5 rounded-lg bg-slate-950 border border-slate-800 flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 min-w-0 text-[11px] font-mono text-cyan-300 truncate">
+                      <Terminal className="w-3.5 h-3.5 shrink-0 text-slate-400" />
+                      <span className="truncate">hermes plugins enable zero-bridge &amp;&amp; hermes gateway</span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => copyText('hermes-cli', 'hermes plugins enable zero-bridge && hermes gateway')}
+                      className="text-[11px] text-cyan-400 hover:text-cyan-300 shrink-0 flex items-center gap-1"
+                    >
+                      {copiedKey === 'hermes-cli' ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
+                    </button>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={toggleBundleDrawer}
+                    className="w-full py-2 px-3 rounded-lg bg-slate-950 hover:bg-slate-800 border border-slate-800 text-xs text-slate-300 flex items-center justify-between transition-colors"
+                  >
+                    <span>Lihat / Salin Bundle File Hook &amp; Plugin</span>
+                    {showBundleDrawer ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+                  </button>
+
+                  {showBundleDrawer && hbBundle && (
+                    <div className="p-3 rounded-lg bg-slate-950 border border-slate-800 space-y-2.5">
+                      <div className="flex flex-wrap gap-1">
+                        {[
+                          { id: 'handlerPy', label: 'handler.py' },
+                          { id: 'hookYaml', label: 'HOOK.yaml' },
+                          { id: 'bridgeConfigJson', label: 'bridge_config.json' },
+                          { id: 'pluginInitPy', label: '__init__.py' },
+                          { id: 'pluginYaml', label: 'plugin.yaml' }
+                        ].map((tab) => (
+                          <button
+                            key={tab.id}
+                            type="button"
+                            onClick={() => setActiveBundleFile(tab.id as any)}
+                            className={`px-2 py-1 rounded text-[10px] font-mono transition-colors ${
+                              activeBundleFile === tab.id
+                                ? 'bg-violet-500 text-slate-950 font-semibold'
+                                : 'bg-slate-900 text-slate-400 hover:text-white'
+                            }`}
+                          >
+                            {tab.label}
+                          </button>
+                        ))}
+                      </div>
+                      <div className="flex items-center justify-between text-[10px] font-mono text-slate-400">
+                        <span>
+                          {activeBundleFile === 'pluginYaml' || activeBundleFile === 'pluginInitPy'
+                            ? hbBundle.targetPluginPath
+                            : hbBundle.targetHookPath}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => copyText(`bundle-${activeBundleFile}`, hbBundle.files[activeBundleFile])}
+                          className="text-cyan-400 hover:text-cyan-300 flex items-center gap-1"
+                        >
+                          {copiedKey === `bundle-${activeBundleFile}` ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
+                          <span>{copiedKey === `bundle-${activeBundleFile}` ? 'Disalin' : 'Salin File'}</span>
+                        </button>
+                      </div>
+                      <pre className="p-2.5 rounded bg-slate-900 border border-slate-800 text-[10px] font-mono text-slate-300 overflow-x-auto max-h-44 whitespace-pre">
+                        {hbBundle.files[activeBundleFile]}
+                      </pre>
+                    </div>
+                  )}
+                </div>
+
+                {/* Hermes Bridge Config Form */}
+                <div className="pt-3 border-t border-slate-800 space-y-3">
+                  <div className="space-y-1.5">
+                    <label className="text-xs font-medium text-slate-300">Hermes API Server URL</label>
+                    <input
+                      type="text"
+                      value={hbApiUrl}
+                      onChange={(e) => setHbApiUrl(e.target.value)}
+                      placeholder="http://127.0.0.1:8642"
+                      className="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-xs font-mono text-white placeholder:text-slate-500 focus:outline-none focus:border-violet-500"
+                    />
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between">
+                      <label className="text-xs font-medium text-slate-300">Hermes API Key (Opsional)</label>
+                      {hermesStatus?.config?.hasHermesApiKey && (
+                        <span className="text-[11px] font-mono text-emerald-400">
+                          Tersimpan ({hermesStatus.config.maskedHermesApiKey})
+                        </span>
+                      )}
+                    </div>
+                    <input
+                      type="password"
+                      value={hbApiKeyInput}
+                      onChange={(e) => setHbApiKeyInput(e.target.value)}
+                      placeholder={hermesStatus?.config?.hasHermesApiKey ? 'Kosongkan untuk tetap memakai key tersimpan' : 'Bearer key API Server (:8642)'}
+                      className="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-xs font-mono text-white placeholder:text-slate-500 focus:outline-none focus:border-violet-500"
+                    />
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <div className="space-y-1.5">
+                      <label className="text-xs font-medium text-slate-300">Agen Default Relay</label>
+                      <select
+                        value={hbDefaultAgent}
+                        onChange={(e) => setHbDefaultAgent(e.target.value as AgentOption)}
+                        className="w-full bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-2 text-xs text-white focus:outline-none focus:border-violet-500"
+                      >
+                        <option value="auto">Auto-Orchestrator</option>
+                        <option value="ZERO Core">ZERO Core</option>
+                        <option value="Hermes Agent">Hermes Agent</option>
+                        <option value="DeepAI Code">DeepAI Code</option>
+                      </select>
+                    </div>
+                    <div className="space-y-1.5">
+                      <label className="text-xs font-medium text-slate-300">Command Prefix</label>
+                      <input
+                        type="text"
+                        value={hbCommandPrefix}
+                        onChange={(e) => setHbCommandPrefix(e.target.value)}
+                        placeholder="!zero"
+                        className="w-full bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-2 text-xs font-mono text-white focus:outline-none focus:border-violet-500"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="space-y-2">
+                    <label className="flex items-center justify-between p-2.5 rounded-lg bg-slate-950 border border-slate-800 cursor-pointer">
+                      <div>
+                        <div className="text-xs font-medium text-white">Aktifkan Bridge Inbound</div>
+                        <div className="text-[11px] text-slate-400">Terima delegasi dari plugin Hermes</div>
+                      </div>
+                      <input
+                        type="checkbox"
+                        checked={hbEnabled}
+                        onChange={(e) => setHbEnabled(e.target.checked)}
+                        className="rounded border-slate-700 accent-violet-500"
+                      />
+                    </label>
+                    <label className="flex items-center justify-between p-2.5 rounded-lg bg-slate-950 border border-slate-800 cursor-pointer">
+                      <div>
+                        <div className="text-xs font-medium text-white">Auto-Boot ZERO via Hook</div>
+                        <div className="text-[11px] text-slate-400">Bangunkan ZERO saat Hermes Gateway boot</div>
+                      </div>
+                      <input
+                        type="checkbox"
+                        checked={hbAutoStart}
+                        onChange={(e) => setHbAutoStart(e.target.checked)}
+                        className="rounded border-slate-700 accent-violet-500"
+                      />
+                    </label>
+                    <label className="flex items-center justify-between p-2.5 rounded-lg bg-slate-950 border border-slate-800 cursor-pointer">
+                      <div>
+                        <div className="text-xs font-medium text-white">Mirror Aktivitas Hermes</div>
+                        <div className="text-[11px] text-slate-400">Rekam respons Hermes ke Inbox ZERO</div>
+                      </div>
+                      <input
+                        type="checkbox"
+                        checked={hbMirrorTurns}
+                        onChange={(e) => setHbMirrorTurns(e.target.checked)}
+                        className="rounded border-slate-700 accent-violet-500"
+                      />
+                    </label>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => saveHermesConfig(false)}
+                      disabled={hbSaving}
+                      className="py-2 px-3 rounded-lg bg-violet-500 hover:bg-violet-400 text-slate-950 font-semibold text-xs transition-colors"
+                    >
+                      {hbSaving ? 'Menyimpan...' : 'Simpan Config'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={rotateHermesSecret}
+                      disabled={hbRotating}
+                      className="py-2 px-3 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-white font-medium text-xs transition-colors flex items-center justify-center gap-1.5"
+                    >
+                      <KeyRound className="w-3.5 h-3.5" />
+                      <span>{hbRotating ? '...' : 'Rotate Secret'}</span>
+                    </button>
+                  </div>
+
+                  <div className="flex items-center justify-between text-[11px] font-mono text-slate-400 px-1">
+                    <span className="flex items-center gap-1">
+                      <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
+                      <span>Bridge Secret: {hermesStatus?.config?.maskedBridgeSecret || '••••'}</span>
+                    </span>
+                  </div>
+
+                  {rotatedSecretOnce && (
+                    <div className="p-2.5 rounded-lg bg-emerald-950/40 border border-emerald-500/40 space-y-1.5 text-[11px]">
+                      <div className="flex items-center justify-between text-emerald-300 font-medium">
+                        <span>Bridge Secret Baru (tampil sekali):</span>
+                        <button
+                          type="button"
+                          onClick={() => copyText('rotated-secret', rotatedSecretOnce)}
+                          className="text-cyan-300 hover:text-cyan-200 flex items-center gap-1"
+                        >
+                          {copiedKey === 'rotated-secret' ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
+                          <span>Salin</span>
+                        </button>
+                      </div>
+                      <div className="font-mono text-white break-all select-all">{rotatedSecretOnce}</div>
+                    </div>
+                  )}
+                </div>
+
+                {/* Direct Relay Test */}
+                <div className="pt-3 border-t border-slate-800 space-y-2">
+                  <div className="text-xs font-medium text-slate-300">Uji Relay ke Hermes API Server</div>
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="text"
+                      value={hbRelayPrompt}
+                      onChange={(e) => setHbRelayPrompt(e.target.value)}
+                      onKeyDown={(e) => e.key === 'Enter' && !hbRelaying && testHermesRelay()}
+                      placeholder="Ping Hermes daemon (:8642)..."
+                      className="flex-1 bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-2 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-violet-500"
+                    />
+                    <button
+                      type="button"
+                      onClick={testHermesRelay}
+                      disabled={hbRelaying || !hbRelayPrompt.trim()}
+                      className="px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-50 border border-slate-700 text-xs font-medium text-white shrink-0"
+                    >
+                      {hbRelaying ? '...' : 'Kirim'}
+                    </button>
+                  </div>
+                  {hbRelayReply && (
+                    <div
+                      className={`p-2.5 rounded-lg border text-[11px] whitespace-pre-wrap ${
+                        hbRelayReply.ok
+                          ? 'bg-slate-950 border-slate-800 text-slate-200'
+                          : 'bg-rose-950/40 border-rose-500/40 text-rose-200'
+                      }`}
+                    >
+                      {hbRelayReply.text}
+                    </div>
+                  )}
                 </div>
               </>
             )}

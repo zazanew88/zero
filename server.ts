@@ -11,11 +11,21 @@ import {
   createStoreManager,
   rankMemories,
   validateSafePublicUrl,
+  validateHermesEndpointUrl,
   MemoryCategory,
   MemorySourceChannel,
   MemoryEntry,
-  ScheduledTask
+  ScheduledTask,
+  TelegramSessionConfig,
+  WhatsAppSessionConfig,
+  ChannelDefaultAgent
 } from './server/store';
+import {
+  inspectLocalHermesInstall,
+  buildHermesPiggybackFiles,
+  installHermesPiggybackLocally,
+  uninstallHermesPiggybackLocally
+} from './server/hermesBridge';
 
 const execAsync = promisify(exec);
 const __dirname = path.resolve();
@@ -289,7 +299,7 @@ async function startServer() {
     return resolvedTarget;
   }
 
-  let dispatchChannelMessage: ((channel: 'telegram' | 'whatsapp', peerId: string, text: string) => Promise<void>) | null = null;
+  let dispatchChannelMessage: ((channel: 'telegram' | 'whatsapp', peerId: string, text: string, sessionId?: string) => Promise<void>) | null = null;
 
   function isSkillEnabled(id: string): boolean {
     const found = store.skills.find((s) => s.id === id);
@@ -676,7 +686,8 @@ async function startServer() {
           properties: {
             channel: { type: Type.STRING, description: 'telegram or whatsapp' },
             targetId: { type: Type.STRING, description: 'Telegram Chat ID or WhatsApp E.164 phone number' },
-            message: { type: Type.STRING, description: 'Message body to deliver' }
+            message: { type: Type.STRING, description: 'Message body to deliver' },
+            sessionId: { type: Type.STRING, description: 'Optional bot/WhatsApp session ID when multiple sessions exist' }
           },
           required: ['channel', 'targetId', 'message']
         }
@@ -691,7 +702,8 @@ async function startServer() {
             properties: {
               channel: { type: 'string', enum: ['telegram', 'whatsapp'] },
               targetId: { type: 'string', description: 'Telegram Chat ID or WhatsApp E.164 phone number' },
-              message: { type: 'string', description: 'Message body to deliver' }
+              message: { type: 'string', description: 'Message body to deliver' },
+              sessionId: { type: 'string', description: 'Optional bot/WhatsApp session ID when multiple sessions exist' }
             },
             required: ['channel', 'targetId', 'message']
           }
@@ -880,9 +892,10 @@ async function startServer() {
           return { output: 'Error: Channel dispatcher not initialized yet.', status: 'error', durationMs: Date.now() - t0 };
         }
         const ch = args.channel === 'whatsapp' ? 'whatsapp' : 'telegram';
-        await dispatchChannelMessage(ch, String(args.targetId || ''), String(args.message || ''));
+        const sid = typeof args.sessionId === 'string' && args.sessionId.trim() ? args.sessionId.trim() : undefined;
+        await dispatchChannelMessage(ch, String(args.targetId || ''), String(args.message || ''), sid);
         return {
-          output: `Dispatched ${ch} notification to ${args.targetId}.`,
+          output: `Dispatched ${ch} notification to ${args.targetId}${sid ? ` (session ${sid})` : ''}.`,
           status: 'success',
           durationMs: Date.now() - t0
         };
@@ -1802,13 +1815,15 @@ async function startServer() {
     }
   });
 
-  // 9. Omnichannel Messaging Hub: Telegram Bot API & WhatsApp Business Cloud API
+  // 9. Omnichannel Messaging Hub: Multi-Session Telegram Bot API & WhatsApp Business Cloud API
   type MessagingChannel = 'telegram' | 'whatsapp';
-  type ChannelAgentSetting = 'auto' | AgentRole;
+  type RecordChannel = MessagingChannel | 'hermes';
 
   interface ChannelMessageRecord {
     id: string;
-    channel: MessagingChannel;
+    channel: RecordChannel;
+    sessionId: string;
+    sessionLabel: string;
     direction: 'inbound' | 'outbound';
     peerId: string;
     peerName: string;
@@ -1822,65 +1837,79 @@ async function startServer() {
     error?: string;
   }
 
-  const channelState: {
-    telegram: {
-      botToken: string;
-      botUsername: string;
-      botName: string;
-      allowedChatIds: string;
-      autoReply: boolean;
-      defaultAgent: ChannelAgentSetting;
-      pollingActive: boolean;
-      pollingOffset: number;
-      webhookSecret: string;
-      lastSyncAt: string | null;
-      lastError: string | null;
+  function createTelegramSessionRecord(overrides: Partial<TelegramSessionConfig> = {}): TelegramSessionConfig {
+    return {
+      id: overrides.id || `tg-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`,
+      label: overrides.label || `Telegram Bot ${store.channels.telegram.length + 1}`,
+      botToken: overrides.botToken || '',
+      botUsername: overrides.botUsername || '',
+      botName: overrides.botName || '',
+      allowedChatIds: overrides.allowedChatIds || '',
+      autoReply: typeof overrides.autoReply === 'boolean' ? overrides.autoReply : true,
+      defaultAgent: overrides.defaultAgent || 'auto',
+      pollingActive: Boolean(overrides.pollingActive),
+      pollingOffset: Number(overrides.pollingOffset || 0),
+      webhookSecret: overrides.webhookSecret || '',
+      lastSyncAt: overrides.lastSyncAt || null,
+      lastError: overrides.lastError || null,
+      createdAt: overrides.createdAt || new Date().toISOString()
     };
-    whatsapp: {
-      accessToken: string;
-      phoneNumberId: string;
-      verifyToken: string;
-      appSecret: string;
-      displayPhone: string;
-      verifiedName: string;
-      allowedNumbers: string;
-      autoReply: boolean;
-      defaultAgent: ChannelAgentSetting;
-      lastSyncAt: string | null;
-      lastError: string | null;
+  }
+
+  function createWhatsAppSessionRecord(overrides: Partial<WhatsAppSessionConfig> = {}): WhatsAppSessionConfig {
+    return {
+      id: overrides.id || `wa-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`,
+      label: overrides.label || `WhatsApp Cloud ${store.channels.whatsapp.length + 1}`,
+      accessToken: overrides.accessToken || '',
+      phoneNumberId: overrides.phoneNumberId || '',
+      verifyToken: overrides.verifyToken || '',
+      appSecret: overrides.appSecret || '',
+      displayPhone: overrides.displayPhone || '',
+      verifiedName: overrides.verifiedName || '',
+      allowedNumbers: overrides.allowedNumbers || '',
+      autoReply: typeof overrides.autoReply === 'boolean' ? overrides.autoReply : true,
+      defaultAgent: overrides.defaultAgent || 'auto',
+      lastSyncAt: overrides.lastSyncAt || null,
+      lastError: overrides.lastError || null,
+      createdAt: overrides.createdAt || new Date().toISOString()
     };
-  } = {
-    telegram: {
-      botToken: process.env.TELEGRAM_BOT_TOKEN || '',
-      botUsername: '',
-      botName: '',
-      allowedChatIds: process.env.TELEGRAM_ALLOWED_CHAT_IDS || '',
-      autoReply: true,
-      defaultAgent: 'auto',
-      pollingActive: false,
-      pollingOffset: 0,
-      webhookSecret: process.env.TELEGRAM_WEBHOOK_SECRET || '',
-      lastSyncAt: null,
-      lastError: null
-    },
-    whatsapp: {
-      accessToken: process.env.WHATSAPP_ACCESS_TOKEN || '',
-      phoneNumberId: process.env.WHATSAPP_PHONE_NUMBER_ID || '',
-      verifyToken: process.env.WHATSAPP_VERIFY_TOKEN || '',
-      appSecret: process.env.WHATSAPP_APP_SECRET || '',
-      displayPhone: '',
-      verifiedName: '',
-      allowedNumbers: process.env.WHATSAPP_ALLOWED_NUMBERS || '',
-      autoReply: true,
-      defaultAgent: 'auto',
-      lastSyncAt: null,
-      lastError: null
-    }
-  };
+  }
+
+  // Bootstrap default sessions from .env if store has none yet
+  let channelsInitialized = false;
+  if (store.channels.telegram.length === 0) {
+    store.channels.telegram.push(
+      createTelegramSessionRecord({
+        id: 'tg-default',
+        label: 'Bot Utama',
+        botToken: process.env.TELEGRAM_BOT_TOKEN || '',
+        allowedChatIds: process.env.TELEGRAM_ALLOWED_CHAT_IDS || '',
+        webhookSecret: process.env.TELEGRAM_WEBHOOK_SECRET || '',
+        pollingActive: Boolean(process.env.TELEGRAM_BOT_TOKEN)
+      })
+    );
+    channelsInitialized = true;
+  }
+  if (store.channels.whatsapp.length === 0) {
+    store.channels.whatsapp.push(
+      createWhatsAppSessionRecord({
+        id: 'wa-default',
+        label: 'WhatsApp Utama',
+        accessToken: process.env.WHATSAPP_ACCESS_TOKEN || '',
+        phoneNumberId: process.env.WHATSAPP_PHONE_NUMBER_ID || '',
+        verifyToken: process.env.WHATSAPP_VERIFY_TOKEN || '',
+        appSecret: process.env.WHATSAPP_APP_SECRET || '',
+        allowedNumbers: process.env.WHATSAPP_ALLOWED_NUMBERS || ''
+      })
+    );
+    channelsInitialized = true;
+  }
+  if (channelsInitialized) {
+    saveStore();
+  }
 
   const channelMessages: ChannelMessageRecord[] = [];
-  let telegramPollingAbort: AbortController | null = null;
-  let telegramPollingRunning = false;
+  const telegramPollingRuntimes = new Map<string, { abort: AbortController | null; running: boolean }>();
 
   function maskSecret(secret: string): string {
     if (!secret) return '';
@@ -1888,9 +1917,15 @@ async function startServer() {
     return `••••${secret.slice(-4)}`;
   }
 
+  function safeTimingEqual(a: string, b: string): boolean {
+    const aBuf = Buffer.from(a);
+    const bBuf = Buffer.from(b);
+    return aBuf.length === bBuf.length && crypto.timingSafeEqual(aBuf, bBuf);
+  }
+
   function recordChannelMessage(msg: ChannelMessageRecord) {
     channelMessages.unshift(msg);
-    if (channelMessages.length > 100) channelMessages.pop();
+    if (channelMessages.length > 150) channelMessages.pop();
   }
 
   function isPeerAllowed(allowlistCsv: string, peerId: string): boolean {
@@ -1903,9 +1938,41 @@ async function startServer() {
     return entries.includes(normalizedPeer);
   }
 
-  async function sendTelegramMessage(chatId: string, text: string): Promise<{ messageId?: number }> {
-    const token = channelState.telegram.botToken;
-    if (!token) throw new Error('TELEGRAM_BOT_TOKEN belum dikonfigurasi.');
+  function resolveTelegramSession(sessionId?: string, requireConfigured = false): TelegramSessionConfig | null {
+    if (sessionId) {
+      return store.channels.telegram.find((s) => s.id === sessionId) || null;
+    }
+    if (requireConfigured) {
+      return (
+        store.channels.telegram.find((s) => Boolean(s.botToken)) ||
+        store.channels.telegram[0] ||
+        null
+      );
+    }
+    return store.channels.telegram[0] || null;
+  }
+
+  function resolveWhatsAppSession(sessionId?: string, requireConfigured = false): WhatsAppSessionConfig | null {
+    if (sessionId) {
+      return store.channels.whatsapp.find((s) => s.id === sessionId) || null;
+    }
+    if (requireConfigured) {
+      return (
+        store.channels.whatsapp.find((s) => Boolean(s.accessToken && s.phoneNumberId)) ||
+        store.channels.whatsapp[0] ||
+        null
+      );
+    }
+    return store.channels.whatsapp[0] || null;
+  }
+
+  async function sendTelegramMessage(
+    session: TelegramSessionConfig,
+    chatId: string,
+    text: string
+  ): Promise<{ messageId?: number }> {
+    const token = session.botToken;
+    if (!token) throw new Error(`Bot Token pada session "${session.label}" belum dikonfigurasi.`);
     const cleanChatId = String(chatId).trim();
     if (!/^-?\d+$/.test(cleanChatId) && !cleanChatId.startsWith('@')) {
       throw new Error('Format Telegram Chat ID tidak valid.');
@@ -1935,15 +2002,20 @@ async function startServer() {
       lastMessageId = data.result?.message_id;
     }
 
-    channelState.telegram.lastSyncAt = new Date().toISOString();
-    channelState.telegram.lastError = null;
+    session.lastSyncAt = new Date().toISOString();
+    session.lastError = null;
+    saveStore();
     return { messageId: lastMessageId };
   }
 
-  async function sendWhatsAppMessage(to: string, text: string): Promise<{ messageId?: string }> {
-    const { accessToken, phoneNumberId } = channelState.whatsapp;
+  async function sendWhatsAppMessage(
+    session: WhatsAppSessionConfig,
+    to: string,
+    text: string
+  ): Promise<{ messageId?: string }> {
+    const { accessToken, phoneNumberId } = session;
     if (!accessToken || !phoneNumberId) {
-      throw new Error('WHATSAPP_ACCESS_TOKEN dan WHATSAPP_PHONE_NUMBER_ID wajib diisi.');
+      throw new Error(`Access Token dan Phone Number ID pada session "${session.label}" wajib diisi.`);
     }
 
     const normalizedTo = String(to).trim().replace(/[\s\-()]/g, '').replace(/^\+/, '');
@@ -1976,33 +2048,61 @@ async function startServer() {
       throw new Error(errMsg);
     }
 
-    channelState.whatsapp.lastSyncAt = new Date().toISOString();
-    channelState.whatsapp.lastError = null;
+    session.lastSyncAt = new Date().toISOString();
+    session.lastError = null;
+    saveStore();
     return { messageId: data?.messages?.[0]?.id };
   }
 
-  dispatchChannelMessage = async (channel: MessagingChannel, peerId: string, text: string) => {
+  dispatchChannelMessage = async (
+    channel: MessagingChannel,
+    peerId: string,
+    text: string,
+    sessionId?: string
+  ) => {
     if (channel === 'telegram') {
-      await sendTelegramMessage(peerId, text);
+      const session = resolveTelegramSession(sessionId, true);
+      if (!session) throw new Error('Belum ada session Telegram Bot yang tersedia.');
+      await sendTelegramMessage(session, peerId, text);
+      recordChannelMessage({
+        id: `MSG-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+        channel,
+        sessionId: session.id,
+        sessionLabel: session.label,
+        direction: 'outbound',
+        peerId: String(peerId).trim(),
+        peerName: `Chat ${String(peerId).trim()}`,
+        text,
+        timestamp: new Date().toISOString(),
+        status: 'sent',
+        agent: 'ZERO Autonomous',
+        provider: 'Proactive Dispatch'
+      });
     } else {
-      await sendWhatsAppMessage(peerId, text);
+      const session = resolveWhatsAppSession(sessionId, true);
+      if (!session) throw new Error('Belum ada session WhatsApp Cloud yang tersedia.');
+      await sendWhatsAppMessage(session, peerId, text);
+      const cleanPeer = String(peerId).trim().replace(/[\s\-()]/g, '').replace(/^\+/, '');
+      recordChannelMessage({
+        id: `MSG-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+        channel,
+        sessionId: session.id,
+        sessionLabel: session.label,
+        direction: 'outbound',
+        peerId: cleanPeer,
+        peerName: `+${cleanPeer}`,
+        text,
+        timestamp: new Date().toISOString(),
+        status: 'sent',
+        agent: 'ZERO Autonomous',
+        provider: 'Proactive Dispatch'
+      });
     }
-    recordChannelMessage({
-      id: `MSG-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
-      channel,
-      direction: 'outbound',
-      peerId: String(peerId).trim(),
-      peerName: channel === 'telegram' ? `Chat ${String(peerId).trim()}` : `+${String(peerId).trim()}`,
-      text,
-      timestamp: new Date().toISOString(),
-      status: 'sent',
-      agent: 'ZERO Autonomous',
-      provider: 'Proactive Dispatch'
-    });
   };
 
   async function handleInboundChannelImage(
     channel: MessagingChannel,
+    session: TelegramSessionConfig | WhatsAppSessionConfig,
     peerId: string,
     peerName: string,
     caption: string,
@@ -2013,6 +2113,8 @@ async function startServer() {
     recordChannelMessage({
       id: `MSG-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
       channel,
+      sessionId: session.id,
+      sessionLabel: session.label,
       direction: 'inbound',
       peerId,
       peerName,
@@ -2021,11 +2123,13 @@ async function startServer() {
       status: 'received'
     });
 
-    const cfg = channel === 'telegram' ? channelState.telegram : channelState.whatsapp;
-    const allowlist = channel === 'telegram' ? channelState.telegram.allowedChatIds : channelState.whatsapp.allowedNumbers;
-    if (!isPeerAllowed(allowlist, peerId) || !cfg.autoReply) return;
+    const allowlist =
+      channel === 'telegram'
+        ? (session as TelegramSessionConfig).allowedChatIds
+        : (session as WhatsAppSessionConfig).allowedNumbers;
+    if (!isPeerAllowed(allowlist, peerId) || !session.autoReply) return;
 
-    const forcedAgent: AgentRole | undefined = cfg.defaultAgent === 'auto' ? undefined : cfg.defaultAgent;
+    const forcedAgent: AgentRole | undefined = session.defaultAgent === 'auto' ? undefined : session.defaultAgent;
     const result = await runOrchestratedJob(prompt, forcedAgent, {
       sourceChannel: channel,
       imagePart: { mimeType, data: base64Data }
@@ -2033,13 +2137,15 @@ async function startServer() {
 
     try {
       if (channel === 'telegram') {
-        await sendTelegramMessage(peerId, result.text);
+        await sendTelegramMessage(session as TelegramSessionConfig, peerId, result.text);
       } else {
-        await sendWhatsAppMessage(peerId, result.text);
+        await sendWhatsAppMessage(session as WhatsAppSessionConfig, peerId, result.text);
       }
       recordChannelMessage({
         id: `MSG-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
         channel,
+        sessionId: session.id,
+        sessionLabel: session.label,
         direction: 'outbound',
         peerId,
         peerName,
@@ -2052,12 +2158,18 @@ async function startServer() {
         jobId: result.job.id
       });
     } catch (sendErr: any) {
-      cfg.lastError = sendErr.message;
+      session.lastError = sendErr.message;
+      saveStore();
     }
   }
 
-  async function processTelegramPhotoMessage(msg: any, peerId: string, peerName: string) {
-    const token = channelState.telegram.botToken;
+  async function processTelegramPhotoMessage(
+    session: TelegramSessionConfig,
+    msg: any,
+    peerId: string,
+    peerName: string
+  ) {
+    const token = session.botToken;
     const photos = Array.isArray(msg.photo) ? msg.photo : [];
     const largest = photos[photos.length - 1];
     if (!token || !largest?.file_id) return;
@@ -2078,11 +2190,12 @@ async function startServer() {
     if (buf.byteLength > 8 * 1024 * 1024) return;
     const ext = path.extname(filePath).toLowerCase();
     const mimeType = ext === '.png' ? 'image/png' : ext === '.webp' ? 'image/webp' : 'image/jpeg';
-    await handleInboundChannelImage('telegram', peerId, peerName, String(msg.caption || ''), mimeType, buf.toString('base64'));
+    await handleInboundChannelImage('telegram', session, peerId, peerName, String(msg.caption || ''), mimeType, buf.toString('base64'));
   }
 
   async function handleInboundChannelText(
     channel: MessagingChannel,
+    session: TelegramSessionConfig | WhatsAppSessionConfig,
     peerId: string,
     peerName: string,
     text: string
@@ -2093,6 +2206,8 @@ async function startServer() {
     recordChannelMessage({
       id: `MSG-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
       channel,
+      sessionId: session.id,
+      sessionLabel: session.label,
       direction: 'inbound',
       peerId,
       peerName,
@@ -2101,13 +2216,15 @@ async function startServer() {
       status: 'received'
     });
 
-    const cfg = channel === 'telegram' ? channelState.telegram : channelState.whatsapp;
-    const allowlist = channel === 'telegram' ? channelState.telegram.allowedChatIds : channelState.whatsapp.allowedNumbers;
+    const allowlist =
+      channel === 'telegram'
+        ? (session as TelegramSessionConfig).allowedChatIds
+        : (session as WhatsAppSessionConfig).allowedNumbers;
 
     if (!isPeerAllowed(allowlist, peerId)) {
       return;
     }
-    if (!cfg.autoReply) {
+    if (!session.autoReply) {
       return;
     }
 
@@ -2116,7 +2233,7 @@ async function startServer() {
 
     if (trimmed === '/start' || trimmed === '/help') {
       replyText =
-        `ZERO OS terhubung.\n\n` +
+        `ZERO OS terhubung (${session.label}).\n\n` +
         `Kirim pertanyaan atau perintah apa saja. Pesan Anda otomatis dirutekan ke agen terbaik:\n` +
         `- ZERO Core (umum & operasi sistem)\n` +
         `- Hermes Agent (analisis mendalam & arsitektur)\n` +
@@ -2126,13 +2243,14 @@ async function startServer() {
     } else if (trimmed === '/status') {
       replyText =
         `ZERO OS Status: Online (v${readLocalPackageVersion()})\n` +
+        `Session: ${session.label} (${session.id})\n` +
         `AI Mode: ${providerConfig.mode}\n` +
         `Auto Routing: ${providerConfig.autoRouting ? 'ON' : 'OFF'}\n` +
-        `Channel Default Agent: ${cfg.defaultAgent}`;
+        `Session Default Agent: ${session.defaultAgent}`;
       meta = { agent: 'ZERO Core', model: 'system-status', provider: 'ZERO OS Router' };
     } else {
       let prompt = trimmed;
-      let forcedAgent: AgentRole | undefined = cfg.defaultAgent === 'auto' ? undefined : cfg.defaultAgent;
+      let forcedAgent: AgentRole | undefined = session.defaultAgent === 'auto' ? undefined : session.defaultAgent;
 
       if (/^\/agent\s+hermes\s+/i.test(trimmed)) {
         forcedAgent = 'Hermes Agent';
@@ -2157,13 +2275,15 @@ async function startServer() {
 
     try {
       if (channel === 'telegram') {
-        await sendTelegramMessage(peerId, replyText);
+        await sendTelegramMessage(session as TelegramSessionConfig, peerId, replyText);
       } else {
-        await sendWhatsAppMessage(peerId, replyText);
+        await sendWhatsAppMessage(session as WhatsAppSessionConfig, peerId, replyText);
       }
       recordChannelMessage({
         id: `MSG-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
         channel,
+        sessionId: session.id,
+        sessionLabel: session.label,
         direction: 'outbound',
         peerId,
         peerName,
@@ -2173,10 +2293,13 @@ async function startServer() {
         ...meta
       });
     } catch (sendErr: any) {
-      cfg.lastError = sendErr.message;
+      session.lastError = sendErr.message;
+      saveStore();
       recordChannelMessage({
         id: `MSG-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
         channel,
+        sessionId: session.id,
+        sessionLabel: session.label,
         direction: 'outbound',
         peerId,
         peerName,
@@ -2189,35 +2312,68 @@ async function startServer() {
     }
   }
 
-  async function startTelegramPolling() {
-    if (telegramPollingRunning || !channelState.telegram.botToken) return;
-    telegramPollingRunning = true;
-    channelState.telegram.pollingActive = true;
-    channelState.telegram.lastError = null;
+  function stopTelegramPolling(sessionId: string) {
+    const runtime = telegramPollingRuntimes.get(sessionId);
+    if (runtime) {
+      runtime.running = false;
+      if (runtime.abort) {
+        runtime.abort.abort();
+        runtime.abort = null;
+      }
+      telegramPollingRuntimes.delete(sessionId);
+    }
+    const session = store.channels.telegram.find((s) => s.id === sessionId);
+    if (session && session.pollingActive) {
+      session.pollingActive = false;
+      saveStore();
+    }
+  }
 
-    while (telegramPollingRunning && channelState.telegram.botToken) {
-      telegramPollingAbort = new AbortController();
+  async function startTelegramPolling(sessionId: string) {
+    const existingRuntime = telegramPollingRuntimes.get(sessionId);
+    const initialSession = store.channels.telegram.find((s) => s.id === sessionId);
+    if (existingRuntime?.running || !initialSession || !initialSession.botToken) return;
+
+    const runtime = { abort: null as AbortController | null, running: true };
+    telegramPollingRuntimes.set(sessionId, runtime);
+    initialSession.pollingActive = true;
+    initialSession.lastError = null;
+    saveStore();
+
+    while (runtime.running) {
+      const session = store.channels.telegram.find((s) => s.id === sessionId);
+      if (!session || !session.botToken) {
+        break;
+      }
+
+      runtime.abort = new AbortController();
       try {
-        const url = `https://api.telegram.org/bot${channelState.telegram.botToken}/getUpdates?offset=${channelState.telegram.pollingOffset}&timeout=25&allowed_updates=${encodeURIComponent('["message"]')}`;
-        const res = await fetch(url, { signal: telegramPollingAbort.signal });
+        const url = `https://api.telegram.org/bot${session.botToken}/getUpdates?offset=${session.pollingOffset}&timeout=25&allowed_updates=${encodeURIComponent('["message"]')}`;
+        const res = await fetch(url, { signal: runtime.abort.signal });
         const data = await res.json().catch(() => ({}));
 
         if (!res.ok || !data.ok) {
-          channelState.telegram.lastError = data.description || `Telegram HTTP ${res.status}`;
+          session.lastError = data.description || `Telegram HTTP ${res.status}`;
+          saveStore();
           if (res.status === 401 || res.status === 404) {
-            stopTelegramPolling();
+            stopTelegramPolling(sessionId);
             break;
           }
           await new Promise((r) => setTimeout(r, 4000));
           continue;
         }
 
-        channelState.telegram.lastSyncAt = new Date().toISOString();
-        channelState.telegram.lastError = null;
+        session.lastSyncAt = new Date().toISOString();
+        session.lastError = null;
         const updates = Array.isArray(data.result) ? data.result : [];
+        let offsetAdvanced = false;
         for (const update of updates) {
           if (typeof update.update_id === 'number') {
-            channelState.telegram.pollingOffset = Math.max(channelState.telegram.pollingOffset, update.update_id + 1);
+            const nextOffset = Math.max(session.pollingOffset, update.update_id + 1);
+            if (nextOffset !== session.pollingOffset) {
+              session.pollingOffset = nextOffset;
+              offsetAdvanced = true;
+            }
           }
           const msg = update.message;
           if (msg && msg.chat?.id !== undefined) {
@@ -2226,68 +2382,133 @@ async function startServer() {
               [msg.from?.first_name, msg.from?.last_name].filter(Boolean).join(' ') ||
               (msg.from?.username ? `@${msg.from.username}` : `Chat ${peerId}`);
             if (Array.isArray(msg.photo) && msg.photo.length > 0) {
-              processTelegramPhotoMessage(msg, peerId, peerName).catch((err) => {
-                channelState.telegram.lastError = err.message;
+              processTelegramPhotoMessage(session, msg, peerId, peerName).catch((err) => {
+                session.lastError = err.message;
+                saveStore();
               });
             } else if (typeof msg.text === 'string') {
-              handleInboundChannelText('telegram', peerId, peerName, msg.text).catch((err) => {
-                channelState.telegram.lastError = err.message;
+              handleInboundChannelText('telegram', session, peerId, peerName, msg.text).catch((err) => {
+                session.lastError = err.message;
+                saveStore();
               });
             }
           }
         }
+        if (offsetAdvanced) saveStore();
       } catch (err: any) {
         if (err?.name === 'AbortError') break;
-        channelState.telegram.lastError = err?.message || 'Koneksi polling Telegram terputus.';
+        const s = store.channels.telegram.find((item) => item.id === sessionId);
+        if (s) {
+          s.lastError = err?.message || 'Koneksi polling Telegram terputus.';
+          saveStore();
+        }
         await new Promise((r) => setTimeout(r, 4000));
       }
     }
 
-    channelState.telegram.pollingActive = false;
-    telegramPollingRunning = false;
-  }
-
-  function stopTelegramPolling() {
-    telegramPollingRunning = false;
-    channelState.telegram.pollingActive = false;
-    if (telegramPollingAbort) {
-      telegramPollingAbort.abort();
-      telegramPollingAbort = null;
+    runtime.running = false;
+    telegramPollingRuntimes.delete(sessionId);
+    const finalSession = store.channels.telegram.find((s) => s.id === sessionId);
+    if (finalSession) {
+      finalSession.pollingActive = false;
+      saveStore();
     }
   }
 
-  function getSanitizedChannelsStatus() {
+  function sanitizeTelegramSession(s: TelegramSessionConfig) {
+    const runtime = telegramPollingRuntimes.get(s.id);
     return {
-      telegram: {
-        configured: Boolean(channelState.telegram.botToken),
-        maskedToken: maskSecret(channelState.telegram.botToken),
-        botUsername: channelState.telegram.botUsername,
-        botName: channelState.telegram.botName,
-        allowedChatIds: channelState.telegram.allowedChatIds,
-        autoReply: channelState.telegram.autoReply,
-        defaultAgent: channelState.telegram.defaultAgent,
-        pollingActive: channelState.telegram.pollingActive,
-        lastSyncAt: channelState.telegram.lastSyncAt,
-        lastError: channelState.telegram.lastError,
-        webhookPath: '/api/channels/telegram/webhook'
+      id: s.id,
+      label: s.label,
+      configured: Boolean(s.botToken),
+      maskedToken: maskSecret(s.botToken),
+      hasWebhookSecret: Boolean(s.webhookSecret),
+      botUsername: s.botUsername,
+      botName: s.botName,
+      allowedChatIds: s.allowedChatIds,
+      autoReply: s.autoReply,
+      defaultAgent: s.defaultAgent,
+      pollingActive: Boolean(runtime?.running ?? s.pollingActive),
+      lastSyncAt: s.lastSyncAt,
+      lastError: s.lastError,
+      webhookPath: `/api/channels/telegram/webhook/${s.id}`,
+      createdAt: s.createdAt
+    };
+  }
+
+  function sanitizeWhatsAppSession(s: WhatsAppSessionConfig) {
+    return {
+      id: s.id,
+      label: s.label,
+      configured: Boolean(s.accessToken && s.phoneNumberId),
+      hasAccessToken: Boolean(s.accessToken),
+      maskedAccessToken: maskSecret(s.accessToken),
+      hasVerifyToken: Boolean(s.verifyToken),
+      maskedVerifyToken: maskSecret(s.verifyToken),
+      hasAppSecret: Boolean(s.appSecret),
+      phoneNumberId: s.phoneNumberId,
+      displayPhone: s.displayPhone,
+      verifiedName: s.verifiedName,
+      allowedNumbers: s.allowedNumbers,
+      autoReply: s.autoReply,
+      defaultAgent: s.defaultAgent,
+      lastSyncAt: s.lastSyncAt,
+      lastError: s.lastError,
+      webhookPath: `/api/channels/whatsapp/webhook/${s.id}`,
+      createdAt: s.createdAt
+    };
+  }
+
+  function getSanitizedChannelsStatus() {
+    const tgSessions = store.channels.telegram.map(sanitizeTelegramSession);
+    const waSessions = store.channels.whatsapp.map(sanitizeWhatsAppSession);
+
+    const fallbackTg = {
+      id: 'tg-none',
+      label: 'Belum Ada Bot',
+      configured: false,
+      maskedToken: '',
+      hasWebhookSecret: false,
+      botUsername: '',
+      botName: '',
+      allowedChatIds: '',
+      autoReply: true,
+      defaultAgent: 'auto' as ChannelDefaultAgent,
+      pollingActive: false,
+      lastSyncAt: null,
+      lastError: null,
+      webhookPath: '/api/channels/telegram/webhook',
+      createdAt: new Date().toISOString()
+    };
+
+    const fallbackWa = {
+      id: 'wa-none',
+      label: 'Belum Ada Nomor',
+      configured: false,
+      hasAccessToken: false,
+      maskedAccessToken: '',
+      hasVerifyToken: false,
+      maskedVerifyToken: '',
+      hasAppSecret: false,
+      phoneNumberId: '',
+      displayPhone: '',
+      verifiedName: '',
+      allowedNumbers: '',
+      autoReply: true,
+      defaultAgent: 'auto' as ChannelDefaultAgent,
+      lastSyncAt: null,
+      lastError: null,
+      webhookPath: '/api/channels/whatsapp/webhook',
+      createdAt: new Date().toISOString()
+    };
+
+    return {
+      sessions: {
+        telegram: tgSessions,
+        whatsapp: waSessions
       },
-      whatsapp: {
-        configured: Boolean(channelState.whatsapp.accessToken && channelState.whatsapp.phoneNumberId),
-        hasAccessToken: Boolean(channelState.whatsapp.accessToken),
-        maskedAccessToken: maskSecret(channelState.whatsapp.accessToken),
-        hasVerifyToken: Boolean(channelState.whatsapp.verifyToken),
-        maskedVerifyToken: maskSecret(channelState.whatsapp.verifyToken),
-        hasAppSecret: Boolean(channelState.whatsapp.appSecret),
-        phoneNumberId: channelState.whatsapp.phoneNumberId,
-        displayPhone: channelState.whatsapp.displayPhone,
-        verifiedName: channelState.whatsapp.verifiedName,
-        allowedNumbers: channelState.whatsapp.allowedNumbers,
-        autoReply: channelState.whatsapp.autoReply,
-        defaultAgent: channelState.whatsapp.defaultAgent,
-        lastSyncAt: channelState.whatsapp.lastSyncAt,
-        lastError: channelState.whatsapp.lastError,
-        webhookPath: '/api/channels/whatsapp/webhook'
-      },
+      telegram: tgSessions[0] || fallbackTg,
+      whatsapp: waSessions[0] || fallbackWa,
       messages: channelMessages
     };
   }
@@ -2296,94 +2517,235 @@ async function startServer() {
     res.json(getSanitizedChannelsStatus());
   });
 
-  app.delete('/api/channels/messages', (_req, res) => {
-    channelMessages.length = 0;
-    res.json({ success: true });
+  app.delete('/api/channels/messages', (req, res) => {
+    const sessionId = typeof req.query.sessionId === 'string' ? req.query.sessionId.trim() : '';
+    if (sessionId) {
+      for (let i = channelMessages.length - 1; i >= 0; i--) {
+        if (channelMessages[i].sessionId === sessionId) {
+          channelMessages.splice(i, 1);
+        }
+      }
+    } else {
+      channelMessages.length = 0;
+    }
+    res.json({ success: true, status: getSanitizedChannelsStatus() });
   });
 
-  app.post('/api/channels/telegram/config', (req, res) => {
+  // Multi-session CRUD routes
+  app.post('/api/channels/sessions', (req, res) => {
     try {
-      const { botToken, allowedChatIds, autoReply, defaultAgent, clearToken } = req.body;
-      const envUpdates: Record<string, string> = {};
+      const { channel, label } = req.body;
+      if (channel !== 'telegram' && channel !== 'whatsapp') {
+        return res.status(400).json({ error: 'Channel harus telegram atau whatsapp.' });
+      }
+      const cleanLabel = typeof label === 'string' && label.trim()
+        ? label.trim().slice(0, 60)
+        : channel === 'telegram'
+          ? `Telegram Bot ${store.channels.telegram.length + 1}`
+          : `WhatsApp Cloud ${store.channels.whatsapp.length + 1}`;
 
-      if (clearToken === true) {
-        stopTelegramPolling();
-        channelState.telegram.botToken = '';
-        channelState.telegram.botUsername = '';
-        channelState.telegram.botName = '';
-      } else if (typeof botToken === 'string' && botToken.trim()) {
-        const cleanToken = botToken.trim();
-        if (!/^\d{6,}:[A-Za-z0-9_-]{20,}$/.test(cleanToken)) {
+      if (channel === 'telegram') {
+        const rawToken = typeof req.body.botToken === 'string' ? req.body.botToken.trim() : '';
+        if (rawToken && !/^\d{6,}:[A-Za-z0-9_-]{20,}$/.test(rawToken)) {
           return res.status(400).json({ error: 'Format Telegram Bot Token tidak valid (contoh: 123456789:AAH...).' });
         }
-        channelState.telegram.botToken = cleanToken;
-        envUpdates.TELEGRAM_BOT_TOKEN = cleanToken;
+        const session = createTelegramSessionRecord({
+          label: cleanLabel,
+          botToken: rawToken,
+          allowedChatIds: typeof req.body.allowedChatIds === 'string' ? req.body.allowedChatIds.trim() : '',
+          autoReply: typeof req.body.autoReply === 'boolean' ? req.body.autoReply : true,
+          defaultAgent: req.body.defaultAgent || 'auto',
+          webhookSecret: typeof req.body.webhookSecret === 'string' ? req.body.webhookSecret.trim() : ''
+        });
+        store.channels.telegram.push(session);
+        saveStore();
+        return res.json({
+          success: true,
+          session: sanitizeTelegramSession(session),
+          status: getSanitizedChannelsStatus()
+        });
       }
 
-      if (typeof allowedChatIds === 'string') {
-        channelState.telegram.allowedChatIds = allowedChatIds.trim();
-        if (allowedChatIds.trim()) envUpdates.TELEGRAM_ALLOWED_CHAT_IDS = allowedChatIds.trim();
+      const cleanPhoneId = typeof req.body.phoneNumberId === 'string' ? req.body.phoneNumberId.trim() : '';
+      if (cleanPhoneId && !/^\d{5,30}$/.test(cleanPhoneId)) {
+        return res.status(400).json({ error: 'Format Phone Number ID Meta harus berupa angka.' });
       }
-      if (typeof autoReply === 'boolean') channelState.telegram.autoReply = autoReply;
-      if (defaultAgent) channelState.telegram.defaultAgent = defaultAgent;
-
-      if (Object.keys(envUpdates).length > 0) {
-        persistEnvVars(envUpdates);
-      }
-
-      res.json({ success: true, status: getSanitizedChannelsStatus() });
+      const session = createWhatsAppSessionRecord({
+        label: cleanLabel,
+        phoneNumberId: cleanPhoneId,
+        accessToken: typeof req.body.accessToken === 'string' ? req.body.accessToken.trim() : '',
+        verifyToken: typeof req.body.verifyToken === 'string' ? req.body.verifyToken.trim() : '',
+        appSecret: typeof req.body.appSecret === 'string' ? req.body.appSecret.trim() : '',
+        allowedNumbers: typeof req.body.allowedNumbers === 'string' ? req.body.allowedNumbers.trim() : '',
+        autoReply: typeof req.body.autoReply === 'boolean' ? req.body.autoReply : true,
+        defaultAgent: req.body.defaultAgent || 'auto'
+      });
+      store.channels.whatsapp.push(session);
+      saveStore();
+      return res.json({
+        success: true,
+        session: sanitizeWhatsAppSession(session),
+        status: getSanitizedChannelsStatus()
+      });
     } catch (error: any) {
       res.status(500).json({ error: error.message });
     }
   });
 
-  app.post('/api/channels/telegram/verify', async (_req, res) => {
+  app.delete('/api/channels/sessions/:channel/:sessionId', (req, res) => {
+    const { channel, sessionId } = req.params;
+    if (channel !== 'telegram' && channel !== 'whatsapp') {
+      return res.status(400).json({ error: 'Channel tidak valid.' });
+    }
+
+    if (channel === 'telegram') {
+      const idx = store.channels.telegram.findIndex((s) => s.id === sessionId);
+      if (idx === -1) return res.status(404).json({ error: 'Session Telegram tidak ditemukan.' });
+      stopTelegramPolling(sessionId);
+      store.channels.telegram.splice(idx, 1);
+      saveStore();
+      return res.json({ success: true, status: getSanitizedChannelsStatus() });
+    }
+
+    const idx = store.channels.whatsapp.findIndex((s) => s.id === sessionId);
+    if (idx === -1) return res.status(404).json({ error: 'Session WhatsApp tidak ditemukan.' });
+    store.channels.whatsapp.splice(idx, 1);
+    saveStore();
+    return res.json({ success: true, status: getSanitizedChannelsStatus() });
+  });
+
+  app.post('/api/channels/telegram/config', (req, res) => {
     try {
-      const token = channelState.telegram.botToken;
+      const { sessionId, label, botToken, allowedChatIds, autoReply, defaultAgent, webhookSecret, clearToken } = req.body;
+      let session = resolveTelegramSession(typeof sessionId === 'string' ? sessionId : undefined, false);
+      if (!session) {
+        session = createTelegramSessionRecord({ id: 'tg-default', label: 'Bot Utama' });
+        store.channels.telegram.push(session);
+      }
+
+      const isPrimary = store.channels.telegram[0]?.id === session.id;
+      const envUpdates: Record<string, string> = {};
+
+      if (typeof label === 'string' && label.trim()) {
+        session.label = label.trim().slice(0, 60);
+      }
+
+      if (clearToken === true) {
+        stopTelegramPolling(session.id);
+        session.botToken = '';
+        session.botUsername = '';
+        session.botName = '';
+      } else if (typeof botToken === 'string' && botToken.trim()) {
+        const cleanToken = botToken.trim();
+        if (!/^\d{6,}:[A-Za-z0-9_-]{20,}$/.test(cleanToken)) {
+          return res.status(400).json({ error: 'Format Telegram Bot Token tidak valid (contoh: 123456789:AAH...).' });
+        }
+        session.botToken = cleanToken;
+        if (isPrimary) envUpdates.TELEGRAM_BOT_TOKEN = cleanToken;
+      }
+
+      if (typeof webhookSecret === 'string' && webhookSecret.trim()) {
+        session.webhookSecret = webhookSecret.trim();
+      }
+      if (typeof allowedChatIds === 'string') {
+        session.allowedChatIds = allowedChatIds.trim();
+        if (isPrimary && allowedChatIds.trim()) envUpdates.TELEGRAM_ALLOWED_CHAT_IDS = allowedChatIds.trim();
+      }
+      if (typeof autoReply === 'boolean') session.autoReply = autoReply;
+      if (defaultAgent) session.defaultAgent = defaultAgent;
+
+      saveStore();
+      if (Object.keys(envUpdates).length > 0) {
+        persistEnvVars(envUpdates);
+      }
+
+      res.json({
+        success: true,
+        session: sanitizeTelegramSession(session),
+        status: getSanitizedChannelsStatus()
+      });
+    } catch (error: any) {
+      res.status(500).json({ error: error.message });
+    }
+  });
+
+  app.post('/api/channels/telegram/verify', async (req, res) => {
+    const requestedId = typeof req.body?.sessionId === 'string' ? req.body.sessionId : undefined;
+    const session = resolveTelegramSession(requestedId, false);
+    if (!session) {
+      return res.status(404).json({ error: 'Session Telegram tidak ditemukan.' });
+    }
+    try {
+      const token = session.botToken;
       if (!token) {
-        return res.status(400).json({ error: 'Masukkan Telegram Bot Token terlebih dahulu.' });
+        return res.status(400).json({ error: `Masukkan Telegram Bot Token untuk "${session.label}" terlebih dahulu.` });
       }
       const apiRes = await fetch(`https://api.telegram.org/bot${token}/getMe`, {
         signal: AbortSignal.timeout(8000)
       });
       const data = await apiRes.json().catch(() => ({}));
       if (!apiRes.ok || !data.ok) {
-        channelState.telegram.lastError = data.description || `HTTP ${apiRes.status}`;
-        return res.status(400).json({ error: channelState.telegram.lastError });
+        session.lastError = data.description || `HTTP ${apiRes.status}`;
+        saveStore();
+        return res.status(400).json({ error: session.lastError });
       }
 
-      channelState.telegram.botUsername = data.result?.username ? `@${data.result.username}` : '';
-      channelState.telegram.botName = data.result?.first_name || 'ZERO Telegram Bot';
-      channelState.telegram.lastSyncAt = new Date().toISOString();
-      channelState.telegram.lastError = null;
+      session.botUsername = data.result?.username ? `@${data.result.username}` : '';
+      session.botName = data.result?.first_name || session.label;
+      session.lastSyncAt = new Date().toISOString();
+      session.lastError = null;
+      saveStore();
 
       res.json({
         success: true,
         bot: data.result,
+        session: sanitizeTelegramSession(session),
         status: getSanitizedChannelsStatus()
       });
     } catch (error: any) {
-      channelState.telegram.lastError = error.message;
+      session.lastError = error.message;
+      saveStore();
       res.status(500).json({ error: error.message });
     }
   });
 
   app.post('/api/channels/telegram/polling', (req, res) => {
-    const { action } = req.body;
-    if (action === 'start') {
-      if (!channelState.telegram.botToken) {
-        return res.status(400).json({ error: 'Simpan Telegram Bot Token terlebih dahulu sebelum mengaktifkan polling.' });
-      }
-      startTelegramPolling();
-      return res.json({ success: true, pollingActive: true, status: getSanitizedChannelsStatus() });
+    const { action, sessionId } = req.body || {};
+    const session = resolveTelegramSession(typeof sessionId === 'string' ? sessionId : undefined, false);
+    if (!session) {
+      return res.status(404).json({ error: 'Session Telegram tidak ditemukan.' });
     }
-    stopTelegramPolling();
-    return res.json({ success: true, pollingActive: false, status: getSanitizedChannelsStatus() });
+
+    if (action === 'start') {
+      if (!session.botToken) {
+        return res.status(400).json({ error: `Simpan Telegram Bot Token untuk "${session.label}" sebelum mengaktifkan polling.` });
+      }
+      startTelegramPolling(session.id);
+      return res.json({
+        success: true,
+        pollingActive: true,
+        session: sanitizeTelegramSession(session),
+        status: getSanitizedChannelsStatus()
+      });
+    }
+
+    stopTelegramPolling(session.id);
+    return res.json({
+      success: true,
+      pollingActive: false,
+      session: sanitizeTelegramSession(session),
+      status: getSanitizedChannelsStatus()
+    });
   });
 
   app.post('/api/channels/telegram/send', async (req, res) => {
+    const { chatId, message, useAi = false, sessionId } = req.body || {};
+    const session = resolveTelegramSession(typeof sessionId === 'string' ? sessionId : undefined, true);
+    if (!session) {
+      return res.status(404).json({ error: 'Session Telegram tidak ditemukan.' });
+    }
+
     try {
-      const { chatId, message, useAi = false } = req.body;
       if (!chatId || !message) {
         return res.status(400).json({ error: 'Chat ID dan isi pesan wajib diisi.' });
       }
@@ -2392,8 +2754,7 @@ async function startServer() {
       let meta: { agent?: string; model?: string; provider?: string; jobId?: string } = {};
 
       if (useAi) {
-        const forcedAgent =
-          channelState.telegram.defaultAgent === 'auto' ? undefined : channelState.telegram.defaultAgent;
+        const forcedAgent = session.defaultAgent === 'auto' ? undefined : session.defaultAgent;
         const aiResult = await runOrchestratedJob(finalMessage, forcedAgent, { sourceChannel: 'telegram' });
         finalMessage = aiResult.text;
         meta = {
@@ -2404,10 +2765,12 @@ async function startServer() {
         };
       }
 
-      await sendTelegramMessage(String(chatId), finalMessage);
+      await sendTelegramMessage(session, String(chatId), finalMessage);
       recordChannelMessage({
         id: `MSG-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
         channel: 'telegram',
+        sessionId: session.id,
+        sessionLabel: session.label,
         direction: 'outbound',
         peerId: String(chatId).trim(),
         peerName: `Chat ${String(chatId).trim()}`,
@@ -2419,16 +2782,34 @@ async function startServer() {
 
       res.json({ success: true, status: getSanitizedChannelsStatus() });
     } catch (error: any) {
-      channelState.telegram.lastError = error.message;
+      session.lastError = error.message;
+      saveStore();
       res.status(400).json({ error: error.message });
     }
   });
 
-  app.post('/api/channels/telegram/webhook', (req, res) => {
-    if (channelState.telegram.webhookSecret) {
-      const headerToken = req.get('X-Telegram-Bot-Api-Secret-Token') || '';
-      if (headerToken !== channelState.telegram.webhookSecret) {
+  function handleTelegramWebhookRequest(req: express.Request, res: express.Response, targetSessionId?: string) {
+    const headerSecret = req.get('X-Telegram-Bot-Api-Secret-Token') || '';
+    let session: TelegramSessionConfig | null = null;
+
+    if (targetSessionId) {
+      session = store.channels.telegram.find((s) => s.id === targetSessionId) || null;
+      if (!session) return res.status(404).json({ error: 'Telegram session not found' });
+      if (session.webhookSecret && !safeTimingEqual(headerSecret, session.webhookSecret)) {
         return res.status(403).json({ error: 'Invalid Telegram webhook secret' });
+      }
+    } else {
+      if (headerSecret) {
+        session =
+          store.channels.telegram.find((s) => s.webhookSecret && safeTimingEqual(headerSecret, s.webhookSecret)) ||
+          null;
+      }
+      if (!session) {
+        session = resolveTelegramSession(undefined, true);
+        if (!session) return res.status(404).json({ error: 'No Telegram session configured' });
+        if (session.webhookSecret && !safeTimingEqual(headerSecret, session.webhookSecret)) {
+          return res.status(403).json({ error: 'Invalid Telegram webhook secret' });
+        }
       }
     }
 
@@ -2439,41 +2820,74 @@ async function startServer() {
         [msg.from?.first_name, msg.from?.last_name].filter(Boolean).join(' ') ||
         (msg.from?.username ? `@${msg.from.username}` : `Chat ${peerId}`);
       if (Array.isArray(msg.photo) && msg.photo.length > 0) {
-        processTelegramPhotoMessage(msg, peerId, peerName).catch((err) => {
-          channelState.telegram.lastError = err.message;
+        processTelegramPhotoMessage(session, msg, peerId, peerName).catch((err) => {
+          session!.lastError = err.message;
+          saveStore();
         });
       } else if (typeof msg.text === 'string') {
-        handleInboundChannelText('telegram', peerId, peerName, msg.text).catch((err) => {
-          channelState.telegram.lastError = err.message;
+        handleInboundChannelText('telegram', session, peerId, peerName, msg.text).catch((err) => {
+          session!.lastError = err.message;
+          saveStore();
         });
       }
     }
-    res.sendStatus(200);
+    return res.sendStatus(200);
+  }
+
+  app.post('/api/channels/telegram/webhook/:sessionId', (req, res) => {
+    return handleTelegramWebhookRequest(req, res, req.params.sessionId);
+  });
+
+  app.post('/api/channels/telegram/webhook', (req, res) => {
+    return handleTelegramWebhookRequest(req, res);
   });
 
   app.post('/api/channels/whatsapp/config', (req, res) => {
     try {
-      const { accessToken, phoneNumberId, verifyToken, appSecret, allowedNumbers, autoReply, defaultAgent, clearTokens } = req.body;
+      const {
+        sessionId,
+        label,
+        accessToken,
+        phoneNumberId,
+        verifyToken,
+        appSecret,
+        allowedNumbers,
+        autoReply,
+        defaultAgent,
+        clearTokens
+      } = req.body;
+
+      let session = resolveWhatsAppSession(typeof sessionId === 'string' ? sessionId : undefined, false);
+      if (!session) {
+        session = createWhatsAppSessionRecord({ id: 'wa-default', label: 'WhatsApp Utama' });
+        store.channels.whatsapp.push(session);
+      }
+
+      const isPrimary = store.channels.whatsapp[0]?.id === session.id;
       const envUpdates: Record<string, string> = {};
 
+      if (typeof label === 'string' && label.trim()) {
+        session.label = label.trim().slice(0, 60);
+      }
+
       if (clearTokens === true) {
-        channelState.whatsapp.accessToken = '';
-        channelState.whatsapp.verifyToken = '';
-        channelState.whatsapp.appSecret = '';
-        channelState.whatsapp.displayPhone = '';
-        channelState.whatsapp.verifiedName = '';
+        session.accessToken = '';
+        session.verifyToken = '';
+        session.appSecret = '';
+        session.displayPhone = '';
+        session.verifiedName = '';
       } else {
         if (typeof accessToken === 'string' && accessToken.trim()) {
-          channelState.whatsapp.accessToken = accessToken.trim();
-          envUpdates.WHATSAPP_ACCESS_TOKEN = accessToken.trim();
+          session.accessToken = accessToken.trim();
+          if (isPrimary) envUpdates.WHATSAPP_ACCESS_TOKEN = accessToken.trim();
         }
         if (typeof verifyToken === 'string' && verifyToken.trim()) {
-          channelState.whatsapp.verifyToken = verifyToken.trim();
-          envUpdates.WHATSAPP_VERIFY_TOKEN = verifyToken.trim();
+          session.verifyToken = verifyToken.trim();
+          if (isPrimary) envUpdates.WHATSAPP_VERIFY_TOKEN = verifyToken.trim();
         }
         if (typeof appSecret === 'string' && appSecret.trim()) {
-          channelState.whatsapp.appSecret = appSecret.trim();
-          envUpdates.WHATSAPP_APP_SECRET = appSecret.trim();
+          session.appSecret = appSecret.trim();
+          if (isPrimary) envUpdates.WHATSAPP_APP_SECRET = appSecret.trim();
         }
       }
 
@@ -2482,32 +2896,45 @@ async function startServer() {
         if (cleanId && !/^\d{5,30}$/.test(cleanId)) {
           return res.status(400).json({ error: 'Format Phone Number ID Meta harus berupa angka.' });
         }
-        channelState.whatsapp.phoneNumberId = cleanId;
-        if (cleanId) envUpdates.WHATSAPP_PHONE_NUMBER_ID = cleanId;
+        session.phoneNumberId = cleanId;
+        if (isPrimary && cleanId) envUpdates.WHATSAPP_PHONE_NUMBER_ID = cleanId;
       }
 
       if (typeof allowedNumbers === 'string') {
-        channelState.whatsapp.allowedNumbers = allowedNumbers.trim();
-        if (allowedNumbers.trim()) envUpdates.WHATSAPP_ALLOWED_NUMBERS = allowedNumbers.trim();
+        session.allowedNumbers = allowedNumbers.trim();
+        if (isPrimary && allowedNumbers.trim()) envUpdates.WHATSAPP_ALLOWED_NUMBERS = allowedNumbers.trim();
       }
-      if (typeof autoReply === 'boolean') channelState.whatsapp.autoReply = autoReply;
-      if (defaultAgent) channelState.whatsapp.defaultAgent = defaultAgent;
+      if (typeof autoReply === 'boolean') session.autoReply = autoReply;
+      if (defaultAgent) session.defaultAgent = defaultAgent;
 
+      saveStore();
       if (Object.keys(envUpdates).length > 0) {
         persistEnvVars(envUpdates);
       }
 
-      res.json({ success: true, status: getSanitizedChannelsStatus() });
+      res.json({
+        success: true,
+        session: sanitizeWhatsAppSession(session),
+        status: getSanitizedChannelsStatus()
+      });
     } catch (error: any) {
       res.status(500).json({ error: error.message });
     }
   });
 
-  app.post('/api/channels/whatsapp/verify', async (_req, res) => {
+  app.post('/api/channels/whatsapp/verify', async (req, res) => {
+    const requestedId = typeof req.body?.sessionId === 'string' ? req.body.sessionId : undefined;
+    const session = resolveWhatsAppSession(requestedId, false);
+    if (!session) {
+      return res.status(404).json({ error: 'Session WhatsApp tidak ditemukan.' });
+    }
+
     try {
-      const { accessToken, phoneNumberId } = channelState.whatsapp;
+      const { accessToken, phoneNumberId } = session;
       if (!accessToken || !phoneNumberId) {
-        return res.status(400).json({ error: 'Isi Access Token dan Phone Number ID WhatsApp Cloud API terlebih dahulu.' });
+        return res.status(400).json({
+          error: `Isi Access Token dan Phone Number ID WhatsApp Cloud API untuk "${session.label}" terlebih dahulu.`
+        });
       }
 
       const graphRes = await fetch(
@@ -2520,29 +2947,38 @@ async function startServer() {
       const data = await graphRes.json().catch(() => ({}));
       if (!graphRes.ok) {
         const errMsg = data?.error?.message || `Meta Graph API HTTP ${graphRes.status}`;
-        channelState.whatsapp.lastError = errMsg;
+        session.lastError = errMsg;
+        saveStore();
         return res.status(400).json({ error: errMsg });
       }
 
-      channelState.whatsapp.displayPhone = data.display_phone_number || '';
-      channelState.whatsapp.verifiedName = data.verified_name || '';
-      channelState.whatsapp.lastSyncAt = new Date().toISOString();
-      channelState.whatsapp.lastError = null;
+      session.displayPhone = data.display_phone_number || '';
+      session.verifiedName = data.verified_name || '';
+      session.lastSyncAt = new Date().toISOString();
+      session.lastError = null;
+      saveStore();
 
       res.json({
         success: true,
         phone: data,
+        session: sanitizeWhatsAppSession(session),
         status: getSanitizedChannelsStatus()
       });
     } catch (error: any) {
-      channelState.whatsapp.lastError = error.message;
+      session.lastError = error.message;
+      saveStore();
       res.status(500).json({ error: error.message });
     }
   });
 
   app.post('/api/channels/whatsapp/send', async (req, res) => {
+    const { to, message, useAi = false, sessionId } = req.body || {};
+    const session = resolveWhatsAppSession(typeof sessionId === 'string' ? sessionId : undefined, true);
+    if (!session) {
+      return res.status(404).json({ error: 'Session WhatsApp tidak ditemukan.' });
+    }
+
     try {
-      const { to, message, useAi = false } = req.body;
       if (!to || !message) {
         return res.status(400).json({ error: 'Nomor WhatsApp tujuan dan isi pesan wajib diisi.' });
       }
@@ -2551,8 +2987,7 @@ async function startServer() {
       let meta: { agent?: string; model?: string; provider?: string; jobId?: string } = {};
 
       if (useAi) {
-        const forcedAgent =
-          channelState.whatsapp.defaultAgent === 'auto' ? undefined : channelState.whatsapp.defaultAgent;
+        const forcedAgent = session.defaultAgent === 'auto' ? undefined : session.defaultAgent;
         const aiResult = await runOrchestratedJob(finalMessage, forcedAgent, { sourceChannel: 'whatsapp' });
         finalMessage = aiResult.text;
         meta = {
@@ -2563,11 +2998,13 @@ async function startServer() {
         };
       }
 
-      await sendWhatsAppMessage(String(to), finalMessage);
+      await sendWhatsAppMessage(session, String(to), finalMessage);
       const cleanPeer = String(to).trim().replace(/[\s\-()]/g, '').replace(/^\+/, '');
       recordChannelMessage({
         id: `MSG-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
         channel: 'whatsapp',
+        sessionId: session.id,
+        sessionLabel: session.label,
         direction: 'outbound',
         peerId: cleanPeer,
         peerName: `+${cleanPeer}`,
@@ -2579,51 +3016,80 @@ async function startServer() {
 
       res.json({ success: true, status: getSanitizedChannelsStatus() });
     } catch (error: any) {
-      channelState.whatsapp.lastError = error.message;
+      session.lastError = error.message;
+      saveStore();
       res.status(400).json({ error: error.message });
     }
   });
 
-  app.get('/api/channels/whatsapp/webhook', (req, res) => {
+  function handleWhatsAppVerifyRequest(req: express.Request, res: express.Response, targetSessionId?: string) {
     const mode = req.query['hub.mode'];
     const token = String(req.query['hub.verify_token'] || '');
     const challenge = req.query['hub.challenge'];
 
-    if (!channelState.whatsapp.verifyToken) {
+    if (mode !== 'subscribe' || !token) {
       return res.sendStatus(403);
     }
 
-    const tokenBuf = Buffer.from(token);
-    const expectedBuf = Buffer.from(channelState.whatsapp.verifyToken);
-    const matches =
-      tokenBuf.length === expectedBuf.length && crypto.timingSafeEqual(tokenBuf, expectedBuf);
-
-    if (mode === 'subscribe' && matches) {
-      return res.status(200).send(String(challenge || ''));
+    if (targetSessionId) {
+      const session = store.channels.whatsapp.find((s) => s.id === targetSessionId);
+      if (!session || !session.verifyToken) return res.sendStatus(403);
+      return safeTimingEqual(token, session.verifyToken)
+        ? res.status(200).send(String(challenge || ''))
+        : res.sendStatus(403);
     }
-    return res.sendStatus(403);
+
+    const matched = store.channels.whatsapp.some(
+      (s) => Boolean(s.verifyToken) && safeTimingEqual(token, s.verifyToken)
+    );
+    return matched ? res.status(200).send(String(challenge || '')) : res.sendStatus(403);
+  }
+
+  app.get('/api/channels/whatsapp/webhook/:sessionId', (req, res) => {
+    return handleWhatsAppVerifyRequest(req, res, req.params.sessionId);
   });
 
-  app.post('/api/channels/whatsapp/webhook', (req: any, res) => {
-    if (channelState.whatsapp.appSecret) {
-      const signature = String(req.get('X-Hub-Signature-256') || '');
-      const rawBody = req.rawBody || Buffer.from(JSON.stringify(req.body || {}));
-      const expected =
-        'sha256=' +
-        crypto.createHmac('sha256', channelState.whatsapp.appSecret).update(rawBody).digest('hex');
+  app.get('/api/channels/whatsapp/webhook', (req, res) => {
+    return handleWhatsAppVerifyRequest(req, res);
+  });
 
-      const sigBuf = Buffer.from(signature);
-      const expBuf = Buffer.from(expected);
-      if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) {
+  function verifyWhatsAppHmac(rawBody: Buffer, signature: string, appSecret: string): boolean {
+    if (!appSecret) return true;
+    const expected = 'sha256=' + crypto.createHmac('sha256', appSecret).update(rawBody).digest('hex');
+    return safeTimingEqual(signature, expected);
+  }
+
+  function handleWhatsAppWebhookPost(req: any, res: express.Response, targetSessionId?: string) {
+    const signature = String(req.get('X-Hub-Signature-256') || '');
+    const rawBody: Buffer = req.rawBody || Buffer.from(JSON.stringify(req.body || {}));
+
+    if (targetSessionId) {
+      const session = store.channels.whatsapp.find((s) => s.id === targetSessionId);
+      if (!session) return res.status(404).json({ error: 'WhatsApp session not found' });
+      if (!verifyWhatsAppHmac(rawBody, signature, session.appSecret)) {
         return res.status(403).json({ error: 'Invalid Meta webhook signature' });
       }
     }
 
     const entries = Array.isArray(req.body?.entry) ? req.body.entry : [];
+    const pendingDispatches: Array<{ session: WhatsAppSessionConfig; peerId: string; peerName: string; body: string }> = [];
+
     for (const entry of entries) {
       const changes = Array.isArray(entry.changes) ? entry.changes : [];
       for (const change of changes) {
         const value = change?.value;
+        const incomingPhoneNumberId = String(value?.metadata?.phone_number_id || '').trim();
+        const session = targetSessionId
+          ? store.channels.whatsapp.find((s) => s.id === targetSessionId) || null
+          : (incomingPhoneNumberId
+              ? store.channels.whatsapp.find((s) => s.phoneNumberId === incomingPhoneNumberId)
+              : null) || resolveWhatsAppSession(undefined, true);
+
+        if (!session) continue;
+        if (!targetSessionId && !verifyWhatsAppHmac(rawBody, signature, session.appSecret)) {
+          return res.status(403).json({ error: 'Invalid Meta webhook signature' });
+        }
+
         const contacts = Array.isArray(value?.contacts) ? value.contacts : [];
         const messages = Array.isArray(value?.messages) ? value.messages : [];
         for (const msg of messages) {
@@ -2631,20 +3097,405 @@ async function startServer() {
             const peerId = String(msg.from);
             const contact = contacts.find((c: any) => c.wa_id === peerId);
             const peerName = contact?.profile?.name || `+${peerId}`;
-            handleInboundChannelText('whatsapp', peerId, peerName, String(msg.text.body)).catch((err) => {
-              channelState.whatsapp.lastError = err.message;
-            });
+            pendingDispatches.push({ session, peerId, peerName, body: String(msg.text.body) });
           }
         }
       }
     }
 
-    res.sendStatus(200);
+    for (const item of pendingDispatches) {
+      handleInboundChannelText('whatsapp', item.session, item.peerId, item.peerName, item.body).catch((err) => {
+        item.session.lastError = err.message;
+        saveStore();
+      });
+    }
+
+    return res.sendStatus(200);
+  }
+
+  app.post('/api/channels/whatsapp/webhook/:sessionId', (req: any, res) => {
+    return handleWhatsAppWebhookPost(req, res, req.params.sessionId);
   });
 
-  if (channelState.telegram.botToken) {
-    startTelegramPolling();
+  app.post('/api/channels/whatsapp/webhook', (req: any, res) => {
+    return handleWhatsAppWebhookPost(req, res);
+  });
+
+  // Auto-resume active Telegram polling sessions concurrently on boot
+  for (const tgSession of store.channels.telegram) {
+    if (tgSession.botToken && tgSession.pollingActive) {
+      startTelegramPolling(tgSession.id);
+    }
   }
+
+  // 9B. Hermes Agent 24/7 Piggyback Bridge & Health Endpoint
+  app.get('/api/health', (_req, res) => {
+    res.json({
+      status: 'ok',
+      service: 'ZERO OS',
+      version: readLocalPackageVersion(),
+      uptimeSeconds: Math.floor(process.uptime())
+    });
+  });
+
+  async function probeHermesDaemon(): Promise<{ online: boolean; detail: string }> {
+    try {
+      const parsed = await validateHermesEndpointUrl(store.hermesBridge.hermesApiUrl);
+      const healthUrl = `${parsed.origin}/health`;
+      const headers: Record<string, string> = {};
+      if (store.hermesBridge.hermesApiKey) {
+        headers.Authorization = `Bearer ${store.hermesBridge.hermesApiKey}`;
+      }
+      const res = await fetch(healthUrl, {
+        headers,
+        signal: AbortSignal.timeout(1500)
+      });
+      if (res.ok) {
+        return { online: true, detail: `Hermes API aktif di ${parsed.origin}` };
+      }
+      return { online: false, detail: `HTTP ${res.status} dari ${parsed.origin}` };
+    } catch (err: any) {
+      return { online: false, detail: err?.message || 'Hermes API Server belum aktif di localhost:8642' };
+    }
+  }
+
+  async function getSanitizedHermesBridgeStatus(skipProbe = false) {
+    const localInstall = inspectLocalHermesInstall();
+    const probe = skipProbe ? { online: false, detail: 'Belum diperiksa' } : await probeHermesDaemon();
+    return {
+      config: {
+        enabled: store.hermesBridge.enabled,
+        hermesApiUrl: store.hermesBridge.hermesApiUrl,
+        hasHermesApiKey: Boolean(store.hermesBridge.hermesApiKey),
+        maskedHermesApiKey: maskSecret(store.hermesBridge.hermesApiKey),
+        maskedBridgeSecret: maskSecret(store.hermesBridge.bridgeSecret),
+        autoStartZeroOnGatewayBoot: store.hermesBridge.autoStartZeroOnGatewayBoot,
+        mirrorGatewayTurns: store.hermesBridge.mirrorGatewayTurns,
+        commandPrefix: store.hermesBridge.commandPrefix,
+        defaultAgent: store.hermesBridge.defaultAgent,
+        lastHeartbeatAt: store.hermesBridge.lastHeartbeatAt,
+        lastEventSummary: store.hermesBridge.lastEventSummary,
+        lastError: store.hermesBridge.lastError
+      },
+      localInstall,
+      daemonOnline: probe.online,
+      daemonStatusText: probe.detail
+    };
+  }
+
+  function verifyBridgeSecret(req: express.Request): boolean {
+    const provided = String(req.get('X-Zero-Bridge-Secret') || '');
+    const expected = store.hermesBridge.bridgeSecret;
+    if (!expected || !provided) return false;
+    return safeTimingEqual(provided, expected);
+  }
+
+  app.get('/api/hermes/bridge/status', async (_req, res) => {
+    try {
+      res.json(await getSanitizedHermesBridgeStatus(false));
+    } catch (error: any) {
+      res.status(500).json({ error: error.message });
+    }
+  });
+
+  app.post('/api/hermes/bridge/config', async (req, res) => {
+    try {
+      const {
+        enabled,
+        hermesApiUrl,
+        hermesApiKey,
+        clearHermesApiKey,
+        autoStartZeroOnGatewayBoot,
+        mirrorGatewayTurns,
+        commandPrefix,
+        defaultAgent
+      } = req.body || {};
+
+      if (typeof enabled === 'boolean') store.hermesBridge.enabled = enabled;
+      if (typeof hermesApiUrl === 'string' && hermesApiUrl.trim()) {
+        const validated = await validateHermesEndpointUrl(hermesApiUrl);
+        store.hermesBridge.hermesApiUrl = validated.origin;
+      }
+      if (clearHermesApiKey === true) {
+        store.hermesBridge.hermesApiKey = '';
+      } else if (typeof hermesApiKey === 'string' && hermesApiKey.trim()) {
+        store.hermesBridge.hermesApiKey = hermesApiKey.trim();
+      }
+      if (typeof autoStartZeroOnGatewayBoot === 'boolean') {
+        store.hermesBridge.autoStartZeroOnGatewayBoot = autoStartZeroOnGatewayBoot;
+      }
+      if (typeof mirrorGatewayTurns === 'boolean') {
+        store.hermesBridge.mirrorGatewayTurns = mirrorGatewayTurns;
+      }
+      if (typeof commandPrefix === 'string') {
+        store.hermesBridge.commandPrefix = commandPrefix.trim().slice(0, 24);
+      }
+      if (defaultAgent && ['auto', 'ZERO Core', 'Hermes Agent', 'DeepAI Code'].includes(defaultAgent)) {
+        store.hermesBridge.defaultAgent = defaultAgent;
+      }
+
+      saveStore();
+
+      // If local hook is already installed, keep its bridge_config.json synced
+      if (inspectLocalHermesInstall().hookInstalled) {
+        installHermesPiggybackLocally({
+          zeroUrl: 'http://127.0.0.1:3000',
+          zeroDir: __dirname,
+          config: store.hermesBridge
+        });
+      }
+
+      res.json({ success: true, status: await getSanitizedHermesBridgeStatus(false) });
+    } catch (error: any) {
+      res.status(400).json({ error: error.message });
+    }
+  });
+
+  app.post('/api/hermes/bridge/rotate-secret', async (_req, res) => {
+    try {
+      const newSecret = crypto.randomBytes(24).toString('hex');
+      store.hermesBridge.bridgeSecret = newSecret;
+      saveStore();
+
+      if (inspectLocalHermesInstall().hookInstalled) {
+        installHermesPiggybackLocally({
+          zeroUrl: 'http://127.0.0.1:3000',
+          zeroDir: __dirname,
+          config: store.hermesBridge
+        });
+      }
+
+      res.json({
+        success: true,
+        newSecret,
+        status: await getSanitizedHermesBridgeStatus(true)
+      });
+    } catch (error: any) {
+      res.status(500).json({ error: error.message });
+    }
+  });
+
+  app.post('/api/hermes/bridge/install', async (_req, res) => {
+    try {
+      installHermesPiggybackLocally({
+        zeroUrl: 'http://127.0.0.1:3000',
+        zeroDir: __dirname,
+        config: store.hermesBridge
+      });
+      res.json({
+        success: true,
+        status: await getSanitizedHermesBridgeStatus(false)
+      });
+    } catch (error: any) {
+      res.status(500).json({ error: error.message || 'Gagal memasang hook & plugin ke ~/.hermes/.' });
+    }
+  });
+
+  app.post('/api/hermes/bridge/uninstall', async (_req, res) => {
+    try {
+      uninstallHermesPiggybackLocally();
+      res.json({
+        success: true,
+        status: await getSanitizedHermesBridgeStatus(false)
+      });
+    } catch (error: any) {
+      res.status(500).json({ error: error.message });
+    }
+  });
+
+  app.get('/api/hermes/bridge/bundle', (_req, res) => {
+    const files = buildHermesPiggybackFiles({
+      zeroUrl: 'http://127.0.0.1:3000',
+      zeroDir: __dirname,
+      config: store.hermesBridge,
+      includeActualSecret: false
+    });
+    res.json({
+      targetHookPath: '~/.hermes/hooks/zero-piggyback/',
+      targetPluginPath: '~/.hermes/plugins/zero-bridge/',
+      files
+    });
+  });
+
+  app.post('/api/hermes/bridge/heartbeat', (req, res) => {
+    if (!verifyBridgeSecret(req)) {
+      return res.status(403).json({ error: 'Invalid bridge secret' });
+    }
+    const { event = 'heartbeat', detail = '' } = req.body || {};
+    store.hermesBridge.lastHeartbeatAt = new Date().toISOString();
+    store.hermesBridge.lastEventSummary = `${String(event)}: ${String(detail).slice(0, 120)}`;
+    store.hermesBridge.lastError = null;
+    saveStore();
+    res.json({ success: true });
+  });
+
+  app.post('/api/hermes/bridge/telemetry', (req, res) => {
+    if (!verifyBridgeSecret(req)) {
+      return res.status(403).json({ error: 'Invalid bridge secret' });
+    }
+    const { platform = 'hermes', peerId = 'hermes-user', response = '', model = 'hermes' } = req.body || {};
+    const cleanPlatform = String(platform).toLowerCase();
+    const recordChannel: RecordChannel =
+      cleanPlatform === 'whatsapp' ? 'whatsapp' : cleanPlatform === 'telegram' ? 'telegram' : 'hermes';
+
+    store.hermesBridge.lastHeartbeatAt = new Date().toISOString();
+    store.hermesBridge.lastEventSummary = `Mirror [${cleanPlatform}] dari ${String(peerId).slice(0, 32)}`;
+    saveStore();
+
+    if (String(response).trim()) {
+      recordChannelMessage({
+        id: `MSG-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+        channel: recordChannel,
+        sessionId: 'hermes-bridge',
+        sessionLabel: `Hermes Gateway (${cleanPlatform})`,
+        direction: 'outbound',
+        peerId: String(peerId).slice(0, 64),
+        peerName: `Hermes · ${String(peerId).slice(0, 32)}`,
+        text: String(response).slice(0, 2000),
+        timestamp: new Date().toISOString(),
+        status: 'sent',
+        agent: 'Hermes Gateway',
+        model: String(model).slice(0, 64),
+        provider: 'Hermes Piggyback'
+      });
+    }
+
+    res.json({ success: true });
+  });
+
+  app.post('/api/hermes/bridge/inbound', async (req, res) => {
+    if (!verifyBridgeSecret(req)) {
+      return res.status(403).json({ error: 'Invalid bridge secret' });
+    }
+    if (!store.hermesBridge.enabled) {
+      return res.status(403).json({ handled: false, error: 'Hermes Bridge dinonaktifkan di ZERO OS.' });
+    }
+
+    try {
+      const { prompt = '', platform = 'hermes', peerId = 'hermes-peer', peerName = 'Hermes Relay' } = req.body || {};
+      const rawPrompt = String(prompt || '').trim();
+      if (!rawPrompt) {
+        return res.status(400).json({ handled: false, error: 'Prompt wajib diisi.' });
+      }
+
+      const cleanPlatform = String(platform).toLowerCase();
+      const recordChannel: RecordChannel =
+        cleanPlatform === 'whatsapp' ? 'whatsapp' : cleanPlatform === 'telegram' ? 'telegram' : 'hermes';
+      const memChannel: MemorySourceChannel =
+        cleanPlatform === 'whatsapp' ? 'whatsapp' : 'telegram';
+
+      recordChannelMessage({
+        id: `MSG-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+        channel: recordChannel,
+        sessionId: 'hermes-bridge',
+        sessionLabel: `Hermes Relay (${cleanPlatform})`,
+        direction: 'inbound',
+        peerId: String(peerId).slice(0, 64),
+        peerName: String(peerName).slice(0, 64),
+        text: rawPrompt,
+        timestamp: new Date().toISOString(),
+        status: 'received'
+      });
+
+      const forcedAgent =
+        store.hermesBridge.defaultAgent === 'auto' ? undefined : store.hermesBridge.defaultAgent;
+      const result = await runOrchestratedJob(rawPrompt, forcedAgent, { sourceChannel: memChannel });
+
+      store.hermesBridge.lastHeartbeatAt = new Date().toISOString();
+      store.hermesBridge.lastEventSummary = `Inbound [${cleanPlatform}] selesai via ${result.job.assignedAgent}`;
+      store.hermesBridge.lastError = null;
+      saveStore();
+
+      recordChannelMessage({
+        id: `MSG-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+        channel: recordChannel,
+        sessionId: 'hermes-bridge',
+        sessionLabel: `Hermes Relay (${cleanPlatform})`,
+        direction: 'outbound',
+        peerId: String(peerId).slice(0, 64),
+        peerName: String(peerName).slice(0, 64),
+        text: result.text,
+        timestamp: new Date().toISOString(),
+        status: 'sent',
+        agent: result.job.assignedAgent,
+        model: result.job.selectedModel,
+        provider: `${result.provider} via Hermes`,
+        jobId: result.job.id
+      });
+
+      res.json({
+        handled: true,
+        reply: result.text,
+        agent: result.job.assignedAgent,
+        model: result.job.selectedModel,
+        provider: result.provider
+      });
+    } catch (error: any) {
+      store.hermesBridge.lastError = error.message;
+      saveStore();
+      res.status(500).json({ handled: false, error: error.message });
+    }
+  });
+
+  app.post('/api/hermes/bridge/dispatch', async (req, res) => {
+    if (!verifyBridgeSecret(req)) {
+      return res.status(403).json({ error: 'Invalid bridge secret' });
+    }
+    try {
+      const { channel, targetId, message, sessionId } = req.body || {};
+      if ((channel !== 'telegram' && channel !== 'whatsapp') || !targetId || !message) {
+        return res.status(400).json({ success: false, error: 'channel, targetId, dan message wajib diisi.' });
+      }
+      if (!dispatchChannelMessage) {
+        return res.status(500).json({ success: false, error: 'Dispatcher belum siap.' });
+      }
+      await dispatchChannelMessage(channel, String(targetId), String(message), sessionId ? String(sessionId) : undefined);
+      res.json({ success: true });
+    } catch (error: any) {
+      res.status(400).json({ success: false, error: error.message });
+    }
+  });
+
+  app.post('/api/hermes/bridge/relay', async (req, res) => {
+    try {
+      const { prompt } = req.body || {};
+      if (!prompt || typeof prompt !== 'string' || !prompt.trim()) {
+        return res.status(400).json({ error: 'Prompt wajib diisi.' });
+      }
+      const parsed = await validateHermesEndpointUrl(store.hermesBridge.hermesApiUrl);
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (store.hermesBridge.hermesApiKey) {
+        headers.Authorization = `Bearer ${store.hermesBridge.hermesApiKey}`;
+      }
+      const apiRes = await fetch(`${parsed.origin}/v1/chat/completions`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          model: 'hermes-agent',
+          messages: [{ role: 'user', content: prompt.trim() }]
+        }),
+        signal: AbortSignal.timeout(30000)
+      });
+      const data = await apiRes.json().catch(() => ({}));
+      if (!apiRes.ok) {
+        const msg = data?.error?.message || `Hermes API HTTP ${apiRes.status}`;
+        store.hermesBridge.lastError = msg;
+        saveStore();
+        return res.status(apiRes.status).json({ error: msg });
+      }
+
+      const reply = data?.choices?.[0]?.message?.content || 'Tidak ada respons dari Hermes API Server.';
+      store.hermesBridge.lastHeartbeatAt = new Date().toISOString();
+      store.hermesBridge.lastEventSummary = 'Direct relay ke Hermes API Server berhasil';
+      store.hermesBridge.lastError = null;
+      saveStore();
+      res.json({ success: true, reply });
+    } catch (error: any) {
+      store.hermesBridge.lastError = error.message;
+      saveStore();
+      res.status(502).json({ error: error.message || 'Gagal menghubungi Hermes API Server lokal.' });
+    }
+  });
 
   // 10. Long-Term Cross-Channel Memory Routes (Phase 2)
   app.get('/api/memory', (_req, res) => {
@@ -2778,7 +3629,12 @@ async function startServer() {
 
       if (task.notifyChannel !== 'none' && task.notifyPeerId.trim() && dispatchChannelMessage) {
         const msgBody = `[ZERO Scheduler: ${task.name}]\n\n${result.text}`;
-        await dispatchChannelMessage(task.notifyChannel, task.notifyPeerId.trim(), msgBody).catch((err) => {
+        await dispatchChannelMessage(
+          task.notifyChannel,
+          task.notifyPeerId.trim(),
+          msgBody,
+          task.notifySessionId || undefined
+        ).catch((err) => {
           console.warn('Scheduler notification failed:', err.message);
         });
       }
@@ -2830,6 +3686,7 @@ async function startServer() {
         intervalMinutes = 60,
         targetAgent = 'auto',
         notifyChannel = 'none',
+        notifySessionId = '',
         notifyPeerId = ''
       } = req.body;
       if (!name || !prompt) {
@@ -2844,6 +3701,7 @@ async function startServer() {
         intervalMinutes: interval,
         targetAgent,
         notifyChannel: notifyChannel === 'telegram' || notifyChannel === 'whatsapp' ? notifyChannel : 'none',
+        notifySessionId: String(notifySessionId || '').trim() || undefined,
         notifyPeerId: String(notifyPeerId || '').trim(),
         enabled: true,
         lastRunAt: null,
@@ -2874,6 +3732,9 @@ async function startServer() {
     }
     if (typeof req.body.notifyChannel === 'string') {
       task.notifyChannel = req.body.notifyChannel === 'telegram' || req.body.notifyChannel === 'whatsapp' ? req.body.notifyChannel : 'none';
+    }
+    if (typeof req.body.notifySessionId === 'string') {
+      task.notifySessionId = req.body.notifySessionId.trim() || undefined;
     }
     if (typeof req.body.notifyPeerId === 'string') {
       task.notifyPeerId = req.body.notifyPeerId.trim();

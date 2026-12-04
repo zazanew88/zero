@@ -27,12 +27,19 @@ interface ScheduledTaskItem {
   intervalMinutes: number;
   targetAgent: AgentOption;
   notifyChannel: 'none' | 'telegram' | 'whatsapp';
+  notifySessionId?: string;
   notifyPeerId: string;
   enabled: boolean;
   lastRunAt: string | null;
   nextRunAt: string;
   lastStatus: 'idle' | 'running' | 'completed' | 'failed';
   lastOutput: string | null;
+}
+
+interface ChannelSessionSummary {
+  id: string;
+  label: string;
+  configured: boolean;
 }
 
 interface SchedulerLogItem {
@@ -80,7 +87,12 @@ export const AutonomyHub: React.FC<AutonomyHubProps> = ({ onJobsUpdated }) => {
   const [taskInterval, setTaskInterval] = useState(60);
   const [taskAgent, setTaskAgent] = useState<AgentOption>('auto');
   const [taskNotifyChannel, setTaskNotifyChannel] = useState<'none' | 'telegram' | 'whatsapp'>('none');
+  const [taskNotifySessionId, setTaskNotifySessionId] = useState('');
   const [taskNotifyPeerId, setTaskNotifyPeerId] = useState('');
+  const [channelSessions, setChannelSessions] = useState<{
+    telegram: ChannelSessionSummary[];
+    whatsapp: ChannelSessionSummary[];
+  }>({ telegram: [], whatsapp: [] });
   const [creatingTask, setCreatingTask] = useState(false);
   const [runningTaskId, setRunningTaskId] = useState<string | null>(null);
 
@@ -91,20 +103,28 @@ export const AutonomyHub: React.FC<AutonomyHubProps> = ({ onJobsUpdated }) => {
   const loadAll = async (silent = false) => {
     if (!silent) setLoading(true);
     try {
-      const [memRes, schRes, skRes] = await Promise.all([
+      const [memRes, schRes, skRes, chRes] = await Promise.all([
         fetch('/api/memory'),
         fetch('/api/scheduler/tasks'),
-        fetch('/api/skills')
+        fetch('/api/skills'),
+        fetch('/api/channels/status')
       ]);
-      const [memData, schData, skData] = await Promise.all([
+      const [memData, schData, skData, chData] = await Promise.all([
         memRes.json(),
         schRes.json(),
-        skRes.json()
+        skRes.json(),
+        chRes.json()
       ]);
       if (Array.isArray(memData.memories)) setMemories(memData.memories);
       if (Array.isArray(schData.tasks)) setTasks(schData.tasks);
       if (Array.isArray(schData.logs)) setLogs(schData.logs);
       if (Array.isArray(skData.skills)) setSkills(skData.skills);
+      if (chData?.sessions) {
+        setChannelSessions({
+          telegram: Array.isArray(chData.sessions.telegram) ? chData.sessions.telegram : [],
+          whatsapp: Array.isArray(chData.sessions.whatsapp) ? chData.sessions.whatsapp : []
+        });
+      }
     } catch {
       setFeedback({ type: 'error', text: 'Gagal memuat data Autonomy Engine dari server.' });
     } finally {
@@ -193,6 +213,7 @@ export const AutonomyHub: React.FC<AutonomyHubProps> = ({ onJobsUpdated }) => {
           intervalMinutes: taskInterval,
           targetAgent: taskAgent,
           notifyChannel: taskNotifyChannel,
+          notifySessionId: taskNotifySessionId || undefined,
           notifyPeerId: taskNotifyPeerId.trim()
         })
       });
@@ -554,7 +575,10 @@ export const AutonomyHub: React.FC<AutonomyHubProps> = ({ onJobsUpdated }) => {
                 <label className="block text-xs font-mono text-slate-400">Kirim Hasil Ke</label>
                 <select
                   value={taskNotifyChannel}
-                  onChange={(e) => setTaskNotifyChannel(e.target.value as any)}
+                  onChange={(e) => {
+                    setTaskNotifyChannel(e.target.value as any);
+                    setTaskNotifySessionId('');
+                  }}
                   className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-cyan-500"
                 >
                   <option value="none">Log Lokal Saja</option>
@@ -574,6 +598,24 @@ export const AutonomyHub: React.FC<AutonomyHubProps> = ({ onJobsUpdated }) => {
                 />
               </div>
             </div>
+
+            {taskNotifyChannel !== 'none' && (
+              <div className="space-y-1.5">
+                <label className="block text-xs font-mono text-slate-400">Session Pengirim (Opsional)</label>
+                <select
+                  value={taskNotifySessionId}
+                  onChange={(e) => setTaskNotifySessionId(e.target.value)}
+                  className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-cyan-500"
+                >
+                  <option value="">Otomatis (Session Siap Pertama)</option>
+                  {(taskNotifyChannel === 'telegram' ? channelSessions.telegram : channelSessions.whatsapp).map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.label} {s.configured ? '(Siap)' : '(Belum token)'}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
 
             <button
               type="submit"
