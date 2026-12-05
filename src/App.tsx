@@ -946,8 +946,10 @@ export default function App() {
             {/* Window Controls (Minimize, Maximize, Close) */}
             <div className="flex items-center gap-1 ml-1 pl-2 border-l border-slate-800">
               <button
-                onClick={async () => {
-                  try { await getCurrentWindow().minimize(); } catch {}
+                onClick={() => {
+                  void getCurrentWindow().minimize().catch(error => {
+                    console.error('Failed to minimize ZERO window:', error);
+                  });
                 }}
                 className="w-7 h-7 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 flex items-center justify-center transition-colors"
                 title="Minimize"
@@ -955,8 +957,10 @@ export default function App() {
                 <div className="w-3 h-0.5 bg-current" />
               </button>
               <button
-                onClick={async () => {
-                  try { await getCurrentWindow().toggleMaximize(); } catch {}
+                onClick={() => {
+                  void getCurrentWindow().toggleMaximize().catch(error => {
+                    console.error('Failed to maximize or restore ZERO window:', error);
+                  });
                 }}
                 className="w-7 h-7 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 flex items-center justify-center transition-colors"
                 title="Maximize / Restore"
@@ -964,8 +968,10 @@ export default function App() {
                 <div className="w-3 h-3 border border-current rounded-sm" />
               </button>
               <button
-                onClick={async () => {
-                  try { await getCurrentWindow().close(); } catch {}
+                onClick={() => {
+                  void getCurrentWindow().close().catch(error => {
+                    console.error('Failed to close ZERO window:', error);
+                  });
                 }}
                 className="w-7 h-7 rounded-lg text-slate-400 hover:text-red-400 hover:bg-red-500/20 flex items-center justify-center transition-colors"
                 title="Close"

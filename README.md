@@ -180,7 +180,7 @@ ZERO OS juga memiliki sistem **Auto-Update & Release Status** bawaan di tab **Pe
 ```bash
 npm run tauri build
 ```
-File installer siap pakai akan dihasilkan di folder `src-tauri/target/release/bundle/nsis/` atau `src-tauri/target/release/zero.exe`. Setiap push tag `v*` ke GitHub juga otomatis memicu workflow `.github/workflows/release.yml` untuk membangun installer `.exe` / `.msi` Windows secara otomatis dan mengunggahnya ke GitHub Releases.
+Build desktop akan menyiapkan frontend, backend API, dan runtime Node.js yang dipaketkan bersama installer. Backend dijalankan otomatis saat aplikasi dibuka dan dimatikan saat aplikasi ditutup; data runtime disimpan di direktori data aplikasi pengguna. File installer siap pakai akan dihasilkan di folder `src-tauri/target/release/bundle/nsis/` atau `src-tauri/target/release/zero.exe`. Setiap push tag `v*` ke GitHub juga otomatis memicu workflow `.github/workflows/release.yml` untuk membangun installer `.exe` / `.msi` Windows secara otomatis dan mengunggahnya ke GitHub Releases.
 
 ---
 

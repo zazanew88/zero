@@ -160,7 +160,6 @@ export const FloatingAvatar: React.FC<FloatingAvatarProps> = ({
   const [dragOffset, setDragOffset] = useState({ x: 0, y: 0 });
   const [facingLeft, setFacingLeft] = useState(false);
   const [bankingAngle, setBankingAngle] = useState(0);
-  const [bobOffset, setBobOffset] = useState(0);
 
   // State Machine & Dialogue
   const [actionState, setActionState] = useState<ZeroActionState>('spawn');
@@ -176,7 +175,6 @@ export const FloatingAvatar: React.FC<FloatingAvatarProps> = ({
   // 3D Perspective Rotation
   const [rotation, setRotation] = useState({ x: 0, y: 0 });
   const avatarRef = useRef<HTMLDivElement>(null);
-  const timeRef = useRef(0);
   const wasThinkingRef = useRef(isThinking);
 
   // Asset Maps (PNG prioritized with JPG fallback)
@@ -373,12 +371,12 @@ export const FloatingAvatar: React.FC<FloatingAvatarProps> = ({
   // Smooth Lerp Physics & Banking Movement Loop
   useEffect(() => {
     let animationFrameId: number;
+    let lastUpdate = 0;
 
-    const updatePhysics = () => {
-      timeRef.current += 0.04;
-      // Gentle sine bobbing
-      const bob = Math.sin(timeRef.current * 1.5) * (actionState === 'sleep' ? 3 : 7);
-      setBobOffset(bob);
+    const updatePhysics = (timestamp: number) => {
+      animationFrameId = requestAnimationFrame(updatePhysics);
+      if (timestamp - lastUpdate < 1000 / 30) return;
+      lastUpdate = timestamp;
 
       if (!isDragging && actionState !== 'despawning') {
         setPos(current => {
@@ -386,22 +384,23 @@ export const FloatingAvatar: React.FC<FloatingAvatarProps> = ({
           const dy = targetPos.y - current.y;
 
           if (Math.abs(dx) > 1 || Math.abs(dy) > 1) {
-            setFacingLeft(dx < 0);
+            setFacingLeft(currentFacing => currentFacing === (dx < 0) ? currentFacing : dx < 0);
             // Banking tilt calculation (-15deg to +15deg)
             const targetBank = Math.max(-15, Math.min(15, dx * 0.08));
-            setBankingAngle(prev => prev + (targetBank - prev) * 0.1);
+            setBankingAngle(prev => {
+              const next = prev + (targetBank - prev) * 0.1;
+              return Math.abs(next - prev) < 0.1 ? prev : next;
+            });
+            return {
+              x: current.x + dx * 0.04,
+              y: current.y + dy * 0.04
+            };
           } else {
-            setBankingAngle(prev => prev * 0.9);
+            setBankingAngle(prev => Math.abs(prev) < 0.1 ? 0 : prev * 0.9);
+            return current;
           }
-
-          return {
-            x: current.x + dx * 0.04,
-            y: current.y + dy * 0.04
-          };
         });
       }
-
-      animationFrameId = requestAnimationFrame(updatePhysics);
     };
 
     animationFrameId = requestAnimationFrame(updatePhysics);
@@ -411,20 +410,24 @@ export const FloatingAvatar: React.FC<FloatingAvatarProps> = ({
   // Click-Through Hover Handling
   const handleMouseEnter = () => {
     setIsHovered(true);
-    setTauriClickThrough(false); // Enable clicks on avatar
+    if (isOverlayOnly) {
+      setTauriClickThrough(false);
+    }
   };
 
   const handleMouseLeave = () => {
     setIsHovered(false);
-    if (!isDragging) {
-      setTauriClickThrough(true); // Return to click-through for desktop apps
+    if (isOverlayOnly && !isDragging) {
+      setTauriClickThrough(true);
     }
   };
 
   // Drag-and-Drop Interaction
   const handleMouseDown = (e: React.MouseEvent) => {
     setIsDragging(true);
-    setTauriClickThrough(false);
+    if (isOverlayOnly) {
+      setTauriClickThrough(false);
+    }
     setDragOffset({
       x: e.clientX - pos.x,
       y: e.clientY - pos.y
@@ -452,7 +455,7 @@ export const FloatingAvatar: React.FC<FloatingAvatarProps> = ({
 
   const handleMouseUp = () => {
     setIsDragging(false);
-    if (!isHovered) {
+    if (isOverlayOnly && !isHovered) {
       setTauriClickThrough(true);
     }
   };
@@ -499,9 +502,9 @@ export const FloatingAvatar: React.FC<FloatingAvatarProps> = ({
       onMouseUp={handleMouseUp}
       style={{ 
         left: `${pos.x}px`, 
-        top: `${pos.y + bobOffset}px` 
+        top: `${pos.y}px`
       }}
-      className={`fixed z-50 select-none transition-all duration-75 ease-out ${isDragging ? 'cursor-grabbing' : 'cursor-grab'}`}
+      className={`fixed z-50 select-none animate-zero-float ${isDragging ? 'cursor-grabbing' : 'cursor-grab'}`}
     >
       {/* Speech Bubble Popup */}
       {speechBubble && actionState !== 'despawning' && (

@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "node ./node_modules/tsx/dist/cli.mjs server.ts",
     "build": "node ./node_modules/vite/bin/vite.js build",
+    "build:desktop": "node scripts/build_desktop.mjs",
     "build:release": "node ./node_modules/vite/bin/vite.js build && node scripts/build_release.mjs",
     "start": "node scripts/start_prod.mjs",
     "preview": "node ./node_modules/vite/bin/vite.js preview",

@@ -46,3 +46,22 @@ html, body, #root {
 .animate-zero-despawn {
   animation: zero-despawn 0.5s cubic-bezier(0.7, 0, 0.84, 0) forwards;
 }
+
+@keyframes zero-float {
+  0%, 100% {
+    transform: translateY(0);
+  }
+  50% {
+    transform: translateY(-7px);
+  }
+}
+
+.animate-zero-float {
+  animation: zero-float 2.8s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-zero-float {
+    animation: none;
+  }
+}

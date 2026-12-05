@@ -7,9 +7,15 @@ use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Seek, SeekFrom, Write};
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
+#[cfg(not(debug_assertions))]
+use std::process::{Child, Command, Stdio};
+#[cfg(not(debug_assertions))]
+use std::sync::Mutex;
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tauri::Emitter;
+#[cfg(not(debug_assertions))]
+use tauri::Manager;
 
 #[derive(Serialize, Deserialize, Debug, Clone, Default)]
 struct HermesWatcherState {
@@ -22,6 +28,104 @@ struct HermesWatcherState {
     gateway_status: Option<String>,
     handover_detected: bool,
     last_error: Option<String>,
+}
+
+#[cfg(not(debug_assertions))]
+struct BackendProcess(Mutex<Child>);
+
+#[cfg(not(debug_assertions))]
+fn copy_runtime_item(source: &Path, destination: &Path) -> Result<(), String> {
+    if source.is_dir() {
+        fs::create_dir_all(destination).map_err(|err| err.to_string())?;
+        for entry in fs::read_dir(source).map_err(|err| err.to_string())? {
+            let entry = entry.map_err(|err| err.to_string())?;
+            copy_runtime_item(&entry.path(), &destination.join(entry.file_name()))?;
+        }
+    } else {
+        if let Some(parent) = destination.parent() {
+            fs::create_dir_all(parent).map_err(|err| err.to_string())?;
+        }
+        fs::copy(source, destination).map_err(|err| err.to_string())?;
+    }
+    Ok(())
+}
+
+#[cfg(not(debug_assertions))]
+fn start_desktop_backend(app: &tauri::App) -> Result<Child, String> {
+    let resource_dir = app.path().resource_dir().map_err(|err| err.to_string())?;
+    let source_dir = resource_dir.join("desktop-runtime");
+    let app_data_dir = app.path().app_data_dir().map_err(|err| err.to_string())?;
+    let runtime_dir = app_data_dir.join("desktop-runtime");
+
+    let source_version = source_dir.join("runtime.version");
+    let runtime_version = runtime_dir.join("runtime.version");
+    let needs_update = fs::read_to_string(&source_version).map_err(|err| err.to_string())?
+        != fs::read_to_string(&runtime_version).unwrap_or_default();
+    if needs_update {
+        fs::create_dir_all(&runtime_dir).map_err(|err| err.to_string())?;
+        for item in ["server.cjs", "package.json", "dist", "public", "scripts"] {
+            copy_runtime_item(&source_dir.join(item), &runtime_dir.join(item))?;
+        }
+        fs::copy(source_version, runtime_version).map_err(|err| err.to_string())?;
+    }
+
+    let node_name = if cfg!(windows) { "node.exe" } else { "node" };
+    let node_binary = source_dir.join(node_name);
+    if !node_binary.is_file() {
+        return Err(format!("Bundled Node.js runtime was not found: {}", node_binary.display()));
+    }
+    let server_entry = runtime_dir.join("server.cjs");
+    if !server_entry.is_file() {
+        return Err(format!("Bundled ZERO backend was not found: {}", server_entry.display()));
+    }
+
+    let address = "127.0.0.1:3000";
+    if TcpStream::connect_timeout(
+        &address.parse().map_err(|err: std::net::AddrParseError| err.to_string())?,
+        Duration::from_millis(150),
+    )
+    .is_ok()
+    {
+        return Err("ZERO backend could not start because 127.0.0.1:3000 is already in use.".into());
+    }
+
+    let log_file = fs::File::create(runtime_dir.join("backend.log")).map_err(|err| err.to_string())?;
+    let error_log = log_file.try_clone().map_err(|err| err.to_string())?;
+    let child = Command::new(node_binary)
+        .arg(server_entry)
+        .current_dir(&runtime_dir)
+        .env("NODE_ENV", "production")
+        .env("ZERO_DESKTOP", "1")
+        .stdout(Stdio::from(log_file))
+        .stderr(Stdio::from(error_log))
+        .spawn()
+        .map_err(|err| format!("Failed to launch ZERO backend: {err}"))?;
+
+    let mut child = child;
+    for _ in 0..100 {
+        if TcpStream::connect_timeout(
+            &address.parse().map_err(|err: std::net::AddrParseError| err.to_string())?,
+            Duration::from_millis(100),
+        )
+        .is_ok()
+        {
+            return Ok(child);
+        }
+        if let Some(status) = child.try_wait().map_err(|err| err.to_string())? {
+            return Err(format!(
+                "ZERO backend exited during startup with status {status}; see {}",
+                runtime_dir.join("backend.log").display()
+            ));
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+
+    let _ = child.kill();
+    let _ = child.wait();
+    Err(format!(
+        "ZERO backend did not become ready within 10 seconds; see {}",
+        runtime_dir.join("backend.log").display()
+    ))
 }
 
 fn iso_8601_now() -> String {
@@ -361,13 +465,13 @@ fn summon_zero_avatar(window: tauri::WebviewWindow) -> Result<(), String> {
 }
 
 fn main() {
-    tauri::Builder::default()
+    let app = tauri::Builder::default()
         .invoke_handler(tauri::generate_handler![toggle_overlay_mode, summon_zero_avatar])
-        .setup(|app| {
-            #[cfg(debug_assertions)]
+        .setup(|_app| {
+            #[cfg(not(debug_assertions))]
             {
-                let window = tauri::Manager::get_webview_window(app, "main").unwrap();
-                let _ = window.set_ignore_cursor_events(true);
+                let backend = start_desktop_backend(_app)?;
+                _app.manage(BackendProcess(Mutex::new(backend)));
             }
 
             // Start non-blocking 24/7 background log watcher thread
@@ -375,6 +479,17 @@ fn main() {
 
             Ok(())
         })
-        .run(tauri::generate_context!())
+        .build(tauri::generate_context!())
         .expect("error while running ZERO tauri application");
+    app.run(|_handle, event| {
+        if let tauri::RunEvent::Exit = event {
+            #[cfg(not(debug_assertions))]
+            if let Some(backend) = _handle.try_state::<BackendProcess>() {
+                if let Ok(mut child) = backend.0.lock() {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                }
+            }
+        }
+    });
 }

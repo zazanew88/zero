@@ -1,6 +1,5 @@
 import 'dotenv/config';
 import express from 'express';
-import { createServer as createViteServer } from 'vite';
 import path from 'path';
 import fs from 'fs';
 import crypto from 'crypto';
@@ -249,6 +248,24 @@ function splitMultiStepPrompt(text: string): string[] {
 
 async function startServer() {
   const app = express();
+  const desktopOrigins = new Set([
+    'tauri://localhost',
+    'http://tauri.localhost',
+    'https://tauri.localhost'
+  ]);
+  app.use((req, res, next) => {
+    const origin = req.get('origin');
+    if (origin && desktopOrigins.has(origin)) {
+      res.setHeader('Access-Control-Allow-Origin', origin);
+      res.setHeader('Vary', 'Origin');
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+    }
+    if (req.method === 'OPTIONS') {
+      return res.sendStatus(origin && desktopOrigins.has(origin) ? 204 : 403);
+    }
+    next();
+  });
   app.use(express.json({
     verify: (req: any, _res, buf) => {
       req.rawBody = buf;
@@ -3970,6 +3987,7 @@ async function startServer() {
       res.sendFile(path.join(distPath, 'index.html'));
     });
   } else {
+    const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: 'spa',
@@ -3977,9 +3995,9 @@ async function startServer() {
     app.use(vite.middlewares);
   }
 
-  const PORT = 3000;
-  app.listen(PORT, '0.0.0.0', () => {
-    console.log(`ZERO OS server running on http://0.0.0.0:${PORT}`);
+  const PORT = Number(process.env.ZERO_API_PORT || 3000);
+  app.listen(PORT, '127.0.0.1', () => {
+    console.log(`ZERO OS server running on http://127.0.0.1:${PORT}`);
 
     // Start background Node companion log watcher for Hermes 24/7 monitoring
     startHermesLogWatcherNode({

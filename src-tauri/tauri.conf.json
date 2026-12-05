@@ -6,7 +6,7 @@
   "build": {
     "beforeDevCommand": "node ./node_modules/tsx/dist/cli.mjs server.ts",
     "devUrl": "http://localhost:3000",
-    "beforeBuildCommand": "E:/program/nodejs/node.exe ./node_modules/vite/bin/vite.js build",
+    "beforeBuildCommand": "node scripts/build_desktop.mjs",
     "frontendDist": "../dist"
   },
   "app": {
@@ -14,12 +14,16 @@
       {
         "label": "main",
         "title": "ZERO Desktop Overlay",
-        "fullscreen": true,
+        "width": 1280,
+        "height": 800,
+        "minWidth": 800,
+        "minHeight": 600,
+        "fullscreen": false,
         "transparent": true,
         "decorations": false,
         "alwaysOnTop": true,
-        "skipTaskbar": true,
-        "resizable": false,
+        "skipTaskbar": false,
+        "resizable": true,
         "shadow": false
       }
     ],
@@ -30,6 +34,9 @@
   "bundle": {
     "active": true,
     "targets": "all",
+    "resources": {
+      "../desktop-runtime": "desktop-runtime"
+    },
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
