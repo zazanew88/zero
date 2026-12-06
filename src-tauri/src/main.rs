@@ -5,16 +5,17 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Seek, SeekFrom, Write};
+#[cfg(not(debug_assertions))]
+use std::io::Read;
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 #[cfg(not(debug_assertions))]
-use std::process::{Child, Command, Stdio};
-#[cfg(not(debug_assertions))]
-use std::sync::Mutex;
+use std::process::{Command, Stdio};
+#[cfg(target_os = "windows")]
+use std::process::Command as SystemCommand;
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tauri::Emitter;
-#[cfg(not(debug_assertions))]
 use tauri::Manager;
 
 #[derive(Serialize, Deserialize, Debug, Clone, Default)]
@@ -29,9 +30,6 @@ struct HermesWatcherState {
     handover_detected: bool,
     last_error: Option<String>,
 }
-
-#[cfg(not(debug_assertions))]
-struct BackendProcess(Mutex<Child>);
 
 #[cfg(not(debug_assertions))]
 fn copy_runtime_item(source: &Path, destination: &Path) -> Result<(), String> {
@@ -51,7 +49,28 @@ fn copy_runtime_item(source: &Path, destination: &Path) -> Result<(), String> {
 }
 
 #[cfg(not(debug_assertions))]
-fn start_desktop_backend(app: &tauri::App) -> Result<Child, String> {
+fn backend_health_check(address: &str) -> bool {
+    let Ok(socket_address) = address.parse() else {
+        return false;
+    };
+    let Ok(mut stream) = TcpStream::connect_timeout(&socket_address, Duration::from_millis(300)) else {
+        return false;
+    };
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(1)));
+    if stream
+        .write_all(b"GET /api/health HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")
+        .is_err()
+    {
+        return false;
+    }
+    let mut response = String::new();
+    stream.read_to_string(&mut response).is_ok()
+        && response.starts_with("HTTP/1.1 200")
+        && response.contains("\"service\":\"ZERO OS\"")
+}
+
+#[cfg(not(debug_assertions))]
+fn start_desktop_backend(app: &tauri::App) -> Result<(), String> {
     let resource_dir = app.path().resource_dir().map_err(|err| err.to_string())?;
     let source_dir = resource_dir.join("desktop-runtime");
     let app_data_dir = app.path().app_data_dir().map_err(|err| err.to_string())?;
@@ -63,16 +82,20 @@ fn start_desktop_backend(app: &tauri::App) -> Result<Child, String> {
         != fs::read_to_string(&runtime_version).unwrap_or_default();
     if needs_update {
         fs::create_dir_all(&runtime_dir).map_err(|err| err.to_string())?;
-        for item in ["server.cjs", "package.json", "dist", "public", "scripts"] {
+        for item in ["server.cjs", "package.json", "dist", "public", "scripts", "voice"] {
             copy_runtime_item(&source_dir.join(item), &runtime_dir.join(item))?;
         }
         fs::copy(source_version, runtime_version).map_err(|err| err.to_string())?;
     }
 
     let node_name = if cfg!(windows) { "node.exe" } else { "node" };
-    let node_binary = source_dir.join(node_name);
-    if !node_binary.is_file() {
-        return Err(format!("Bundled Node.js runtime was not found: {}", node_binary.display()));
+    let source_node = source_dir.join(node_name);
+    let node_binary = runtime_dir.join(node_name);
+    if !source_node.is_file() {
+        return Err(format!("Bundled Node.js runtime was not found: {}", source_node.display()));
+    }
+    if needs_update || !node_binary.is_file() {
+        fs::copy(&source_node, &node_binary).map_err(|err| err.to_string())?;
     }
     let server_entry = runtime_dir.join("server.cjs");
     if !server_entry.is_file() {
@@ -80,48 +103,40 @@ fn start_desktop_backend(app: &tauri::App) -> Result<Child, String> {
     }
 
     let address = "127.0.0.1:3000";
+    if backend_health_check(address) {
+        return Ok(());
+    }
     if TcpStream::connect_timeout(
         &address.parse().map_err(|err: std::net::AddrParseError| err.to_string())?,
         Duration::from_millis(150),
     )
-    .is_ok()
-    {
+    .is_ok() {
         return Err("ZERO backend could not start because 127.0.0.1:3000 is already in use.".into());
     }
 
     let log_file = fs::File::create(runtime_dir.join("backend.log")).map_err(|err| err.to_string())?;
     let error_log = log_file.try_clone().map_err(|err| err.to_string())?;
-    let child = Command::new(node_binary)
+    let mut command = Command::new(node_binary);
+    command
         .arg(server_entry)
         .current_dir(&runtime_dir)
         .env("NODE_ENV", "production")
         .env("ZERO_DESKTOP", "1")
         .stdout(Stdio::from(log_file))
-        .stderr(Stdio::from(error_log))
+        .stderr(Stdio::from(error_log));
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x00000008);
+    }
+    let _child = command
         .spawn()
         .map_err(|err| format!("Failed to launch ZERO backend: {err}"))?;
 
-    let mut child = child;
     for _ in 0..100 {
-        if TcpStream::connect_timeout(
-            &address.parse().map_err(|err: std::net::AddrParseError| err.to_string())?,
-            Duration::from_millis(100),
-        )
-        .is_ok()
-        {
-            return Ok(child);
-        }
-        if let Some(status) = child.try_wait().map_err(|err| err.to_string())? {
-            return Err(format!(
-                "ZERO backend exited during startup with status {status}; see {}",
-                runtime_dir.join("backend.log").display()
-            ));
-        }
+        if backend_health_check(address) { return Ok(()); }
         thread::sleep(Duration::from_millis(100));
     }
-
-    let _ = child.kill();
-    let _ = child.wait();
     Err(format!(
         "ZERO backend did not become ready within 10 seconds; see {}",
         runtime_dir.join("backend.log").display()
@@ -464,14 +479,112 @@ fn summon_zero_avatar(window: tauri::WebviewWindow) -> Result<(), String> {
     Ok(())
 }
 
+#[tauri::command]
+fn get_core_api_token(app: tauri::AppHandle) -> Result<String, String> {
+    let token_path = app
+        .path()
+        .app_data_dir()
+        .map_err(|err| err.to_string())?
+        .join("desktop-runtime")
+        .join(".zero_data")
+        .join("core_api_token");
+    if !token_path.is_file() {
+        return Ok(String::new());
+    }
+    fs::read_to_string(token_path)
+        .map(|token| token.trim().to_string())
+        .map_err(|err| format!("Failed to read ZERO Core API token: {err}"))
+}
+
+#[tauri::command]
+fn manage_zero_core_startup(app: tauri::AppHandle, action: String) -> Result<String, String> {
+    if !matches!(
+        action.as_str(),
+        "Install" | "Uninstall" | "InstallVoiceWake" | "UninstallVoiceWake"
+    ) {
+        return Err("Unsupported ZERO startup task action.".into());
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        let app_data_dir = app.path().app_data_dir().map_err(|err| err.to_string())?;
+        let runtime_dir = app_data_dir.join("desktop-runtime");
+        let data_dir = runtime_dir.join(".zero_data");
+        let script_path = runtime_dir.join("scripts").join("manage_zero_core_task.ps1");
+        let desktop_executable = std::env::current_exe().map_err(|err| err.to_string())?;
+        if !script_path.is_file() {
+            return Err(format!("ZERO Core task manager script is missing: {}", script_path.display()));
+        }
+
+        fn quote_ps(value: &str) -> String {
+            value.replace('\'', "''")
+        }
+        let elevated_script = format!(
+            "$argsLine = '-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"{}\" -Action {} -RuntimeDir \"{}\" -DataDir \"{}\" -DesktopExecutable \"{}\"'; $p = Start-Process -FilePath '{}\\System32\\WindowsPowerShell\\v1.0\\powershell.exe' -ArgumentList $argsLine -Verb RunAs -Wait -PassThru; exit $p.ExitCode",
+            quote_ps(&script_path.to_string_lossy()),
+            action,
+            quote_ps(&runtime_dir.to_string_lossy()),
+            quote_ps(&data_dir.to_string_lossy()),
+            quote_ps(&desktop_executable.to_string_lossy()),
+            quote_ps(&std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".into()))
+        );
+        let powershell_path = Path::new(&std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".into()))
+            .join("System32")
+            .join("WindowsPowerShell")
+            .join("v1.0")
+            .join("powershell.exe");
+        let status = SystemCommand::new(powershell_path)
+            .args(["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", &elevated_script])
+            .status()
+            .map_err(|err| format!("Could not launch elevated Task Scheduler setup: {err}"))?;
+        if !status.success() {
+            return Err(format!("ZERO Core startup task operation failed with status {status}."));
+        }
+        return Ok(match action.as_str() {
+            "Install" => "ZERO Core task installed for SYSTEM at Windows boot.".into(),
+            "Uninstall" => "ZERO Core boot task removed.".into(),
+            "InstallVoiceWake" => "ZERO hidden logon startup and local voice wake listener enabled.".into(),
+            _ => "ZERO voice wake listener disabled and its logon task removed.".into(),
+        });
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = app;
+        Err("ZERO Core startup task management is supported on Windows only.".into())
+    }
+}
+
+#[tauri::command]
+fn show_zero_window(app: tauri::AppHandle) -> Result<(), String> {
+    let window = app
+        .get_webview_window("main")
+        .ok_or_else(|| "ZERO main window is unavailable.".to_string())?;
+    window.show().map_err(|err| err.to_string())?;
+    window.unminimize().map_err(|err| err.to_string())?;
+    window.set_focus().map_err(|err| err.to_string())
+}
+
 fn main() {
     let app = tauri::Builder::default()
-        .invoke_handler(tauri::generate_handler![toggle_overlay_mode, summon_zero_avatar])
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.show();
+                let _ = window.unminimize();
+                let _ = window.set_focus();
+            }
+        }))
+        .invoke_handler(tauri::generate_handler![
+            toggle_overlay_mode,
+            summon_zero_avatar,
+            get_core_api_token,
+            manage_zero_core_startup,
+            show_zero_window
+        ])
         .setup(|_app| {
             #[cfg(not(debug_assertions))]
             {
-                let backend = start_desktop_backend(_app)?;
-                _app.manage(BackendProcess(Mutex::new(backend)));
+                start_desktop_backend(_app)?;
             }
 
             // Start non-blocking 24/7 background log watcher thread
@@ -481,15 +594,5 @@ fn main() {
         })
         .build(tauri::generate_context!())
         .expect("error while running ZERO tauri application");
-    app.run(|_handle, event| {
-        if let tauri::RunEvent::Exit = event {
-            #[cfg(not(debug_assertions))]
-            if let Some(backend) = _handle.try_state::<BackendProcess>() {
-                if let Ok(mut child) = backend.0.lock() {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                }
-            }
-        }
-    });
+    app.run(|_handle, _event| {});
 }

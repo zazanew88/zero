@@ -9,8 +9,8 @@
 <p align="center">
   <img src="https://img.shields.io/badge/Avatar-3D_Anime_Physics-cyan" alt="Avatar" />
   <img src="https://img.shields.io/badge/Desktop-Tauri_v2_Overlay-blue" alt="Tauri" />
-  <img src="https://img.shields.io/badge/AI-Gemini_+_Hermes_+_DeepAI-purple" alt="AI" />
-  <img src="https://img.shields.io/badge/Router-FreeLLMAPI_(87_Providers)-emerald" alt="FreeLLMAPI" />
+  <img src="https://img.shields.io/badge/AI-Unlid_+_Gemini-purple" alt="AI providers" />
+  <img src="https://img.shields.io/badge/Sub--Agents-FreeLLMAPI-emerald" alt="FreeLLMAPI sub-agents" />
   <img src="https://img.shields.io/badge/Platform-Windows_10%2F11-blue" alt="Windows" />
 </p>
 
@@ -21,10 +21,11 @@
 **ZERO OS** adalah asisten laptop pribadi generasi baru yang menggabungkan kemampuan eksekusi sistem lokal (file workspace, terminal script, volume master) dengan **avatar robot anime interaktif (ZERO)** yang dapat terbang bebas di atas layar desktop Windows Anda secara *borderless*, transparan, dan *always-on-top* dengan *selective click-through*.
 
 Didukung oleh arsitektur AI multi-agen dengan **Automatic Failover Router**:
-- **ZERO Core AI (Gemini 4 & Llama 3.3)**: Kontrol sistem laptop, manajemen file lokal, dan perintah suara real-time.
-- **Hermes Agent (Nous Hermes 3)**: Perencanaan tugas multi-langkah (*agentic workflow*) dan penalaran mendalam.
+- **Unlid.ai sebagai provider utama**: Default model `glm-5.3-flash-uncensored`; endpoint dan model dapat diatur di panel AI Router.
+- **Google Gemini sebagai fallback**: Dapat dipilih sebagai provider utama; Unlid menjadi fallback kedua. Masing-masing provider memakai API key tersendiri.
+- **Hermes Agent ZERO**: Perencanaan tugas multi-langkah melalui provider yang dikonfigurasi di ZERO. Ini bukan jaminan request memakai model atau daemon Hermes eksternal.
 - **DeepAI Code (`deepai.org/chat/ai-code` / Qwen 2.5 Coder)**: Pembuatan kode presisi, debugging instan, dan refactoring lintas bahasa pemrograman.
-- **FreeLLMAPI Multi-Provider Failover ([tashfeenahmed/freellmapi](https://github.com/tashfeenahmed/freellmapi))**: Menghubungkan 87 free AI provider dan 1,313 endpoints (~10.1 Miliar token/bulan) sebagai failover otomatis ketika API key Gemini habis atau rate-limited.
+- **FreeLLMAPI Sub-Agent ([tashfeenahmed/freellmapi](https://github.com/tashfeenahmed/freellmapi))**: Menjalankan subtask pada pekerjaan majemuk; provider utama ZERO menyintesis jawaban akhir. Jika sub-agent gagal, ZERO mencoba mengerjakan subtask melalui provider utama/fallback.
 
 ---
 
@@ -61,25 +62,27 @@ Didukung oleh arsitektur AI multi-agen dengan **Automatic Failover Router**:
 - **Audio & Telemetry Control:** Pengaturan master volume suara, gain mic, muting, serta monitor alokasi RAM dan penggunaan CPU.
 - **Granular Security Permissions:** Panel kendali izin untuk Mikrofon, File System, Terminal Execution, dan Jaringan.
 
-### 4. 🛡️ FreeLLMAPI Integration & Anti-Quota Failover Router
-- **Zero API Key Blocker:** Memanfaatkan repositori open-source [FreeLLMAPI](https://github.com/tashfeenahmed/freellmapi) untuk mengagregasi 87 provider AI gratis, 1,313 model endpoints, dan kuota ~10.1 Miliar token/bulan.
-- **Automatic Fallback:** Ketika kuota Google Gemini habis atau terjadi rate limiting (`429 Too Many Requests`), server otomatis mengalihkan request ke router FreeLLMAPI lokal tanpa interupsi atau error ke pengguna.
+### 4. 🛡️ FreeLLMAPI Integration & Provider Fallback
+- ZERO mengirim request ke router OpenAI-compatible [FreeLLMAPI](https://github.com/tashfeenahmed/freellmapi). Jumlah model, provider aktif, kuota, dan ketersediaan berubah mengikuti upstream FreeLLMAPI dan kebijakan masing-masing provider.
+- **Automatic Fallback:** Pada kondisi provider yang didukung oleh routing ZERO, request dapat dialihkan ke FreeLLMAPI. Fallback tetap bergantung pada endpoint, Unified API Key, model, dan kuota provider yang valid.
 - **Model Mapping & Virtual Routing Cerdas:**
   - `ZERO Core`: `gemini-4-hydrogen` -> `auto` (Smart Fallback Chain)
-  - `Hermes Agent`: `gemini-4-hydrogen` -> `fusion` (Multi-Model Parallel Synthesis)
+  - `Hermes Agent ZERO`: menggunakan routing/model provider ZERO; bukan provider Hermes Bridge.
   - `DeepAI Code`: `gemini-4-hydrogen` -> `qwen/qwen-2.5-coder-32b-instruct` (otomatis fallback ke `auto`)
 - **Provider Attribution Badge:** Setiap respon asisten menampilkan badge sumber perutean (`via Google Gemini` atau `via FreeLLMAPI`) beserta info Agent & Top Model.
 
 ### 5. 🧠 Auto-Orchestrator, Job Handler & Komunikasi Suara Dua Arah
 - **Auto-Set Model Agent & Task Splitting:** Mengklasifikasikan intent prompt secara otomatis (`coding`, `reasoning`, `system_ops`, `creative`, `general`), memecah perintah majemuk multi-langkah, dan menetapkan agen (`ZERO Core`, `Hermes Agent`, `DeepAI Code`) beserta **Top Model** terbaik.
 - **Live Job Handler:** Melacak setiap eksekusi (`JOB-*`) lengkap dengan status, pembagian subtugas, model yang dipakai, dan latensi di tab Permissions & AI Router.
-- **Two-Way Voice (STT + TTS):** Mendengarkan perintah suara (*Speech Recognition* `id-ID`) untuk kontrol gerak avatar maupun tanya-jawab AI, lalu menjawab balik menggunakan suara (*Text-to-Speech*) yang tersinkronisasi dengan animasi `speaking` avatar.
+- **Two-Way Voice (STT + TTS):** Mendukung perintah desktop lokal dan percakapan AI berkelanjutan. Wake phrase desktop memakai model Whisper multibahasa lokal; Web Speech dapat dipakai pada browser yang mendukungnya. TTS memilih suara Windows berbahasa Indonesia jika tersedia, lalu memakai suara Windows default sebagai fallback.
+- **ZERO ONLINE Wake:** Task per-user menjaga listener mikrofon aktif setelah login. Ucapkan “ZERO ONLINE” untuk membuka/menampilkan ZERO; audio ditranskripsi lokal dan teks perintah dikirim ke provider ZERO yang dikonfigurasi.
 
 ### 6. 💬 Multi-Session Omnichannel Messaging Hub (Telegram Bot API & WhatsApp Cloud API)
-- **Multi-Session Telegram Bot API (Concurrent Long-Polling + Webhook):** Tambah dan jalankan banyak bot Telegram secara paralel dari satu konsol, masing-masing dengan label, token `@BotFather`, agen default, allowlist Chat ID, secret webhook per-session (`/api/channels/telegram/webhook/:sessionId`), verifikasi `getMe`, perintah cepat (`/start`, `/status`, `/agent hermes`, `/agent code`), serta dukungan analisis foto/screenshot.
+- **Multi-Session Telegram Bot API:** Kelola beberapa bot dengan konfigurasi terpisah, allowlist Chat ID, webhook ber-secret per session (`/api/channels/telegram/webhook/:sessionId`), verifikasi `getMe`, polling, dan dukungan analisis foto/screenshot.
 - **Multi-Session WhatsApp Business Cloud API (Meta Graph v21.0):** Kelola multi-nomor WhatsApp Bisnis resmi lengkap dengan verifikasi nomor, handshake webhook (`hub.verify_token`), validasi signature HMAC-SHA256 (`X-Hub-Signature-256`) per session, routing otomatis via `phone_number_id`, dan allowlist nomor E.164.
 - **Live Console & AI Dispatch:** Kelola direktori percakapan lintas session, filter pesan per bot atau nomor WhatsApp, dan kirim pesan langsung atau via **ZERO Auto-Orchestrator** dengan pilihan session pengirim.
-- **Hermes 24/7 Piggyback Bridge (`~/.hermes/`):** Pasang Event Hook (`zero-piggyback` pada `gateway:startup` & `agent:end`) dan Plugin (`zero-bridge`) agar ZERO OS otomatis ikut menyala 24/7 bersama daemon `hermes gateway`, menumpang sesi WhatsApp Baileys/Telegram Hermes, dan membiarkan Hermes mendelegasikan tugas langsung ke multi-agent & multi-session ZERO OS.
+- **Secret & antrean aman:** Token, webhook secret, dan API key dipisahkan dari `zero_store.json`; legacy secret di `.env` dimigrasikan saat startup. Penghapusan session yang punya antrean/dead-letter meminta konfirmasi sebelum membuang event tersebut.
+- **Hermes Bridge (`~/.hermes/`):** Memasang hook lifecycle/telemetry serta plugin delegasi eksplisit. Hook dapat mencoba auto-start ZERO saat Gateway Hermes mulai, tetapi tidak menyediakan supervisor/restart loop 24/7 dan tidak mengambil alih sesi WhatsApp Baileys/Telegram milik Hermes. Bot channel native ZERO berjalan melalui konfigurasi session ZERO.
 
 ### 7. ⚡ Autonomy Engine (ReAct Tools, Cross-Channel Memory, Scheduler, Vision & Web Grounding)
 - **Autonomous ReAct Tool-Calling Engine:** Loop eksekusi multi-langkah mandiri (hingga 6 langkah) dengan dukungan native Gemini `FunctionDeclaration` maupun OpenAI `tools` di FreeLLMAPI, lengkap dengan **Execution Step Trace** yang dapat diperluas di Command Center.
@@ -107,6 +110,7 @@ Didukung oleh arsitektur AI multi-agen dengan **Automatic Failover Router**:
 ### Persyaratan Sistem
 - **Node.js** >= 18.x ([Download](https://nodejs.org/))
 - **Rust Toolchain** & Cargo ([Download via rustup](https://rustup.rs/))
+- **Microsoft Visual C++ Redistributable x64** untuk runtime native Whisper ([Download resmi Microsoft](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist))
 - **Sistem Operasi:** Windows 10 / 11 (64-bit)
 
 ### 1. Clone Repository
@@ -120,32 +124,30 @@ cd zero
 npm install
 ```
 
-### 3. Konfigurasi Environment Variable
-Salin `.env.example` ke `.env`:
-```bash
-cp .env.example .env
-```
-Isi konfigurasi di file `.env`:
-- `GEMINI_API_KEY`: Kunci API Google Gemini (opsional jika menggunakan FreeLLMAPI).
+### 3. Konfigurasi Provider AI
+Provider, endpoint, model utama, key, dan model FreeLLMAPI per kategori dapat diatur dari **Settings > Permissions & AI Router**. Key tidak ditampilkan kembali setelah disimpan. Untuk konfigurasi awal deployment, backend juga membaca:
+- `UNLID_BASE_URL` (default `https://api.unlid.ai/v1`) dan `UNLID_MODEL` (default `glm-5.3-flash-uncensored`).
 - `FREELLMAPI_BASE_URL`:
   - Server / Docker (default): `http://localhost:3001/v1`
   - Windows Desktop App (Microsoft Store): `http://127.0.0.1:31415/v1`
-- `FREELLMAPI_API_KEY`: **Unified API Key** (format `freellmapi-...`) yang disalin dari halaman **Keys** di dashboard FreeLLMAPI.
-- `FREELLMAPI_MODEL`: Gunakan `auto` (smart chain routing) atau `fusion` (multi-model synthesis).
+- `UNLID_API_KEY`, `GEMINI_API_KEY`, `FREELLMAPI_API_KEY`: variabel key lama/deployment. Saat startup, key yang tersedia dimigrasikan ke protected storage; di Windows, penyimpanan memakai DPAPI. Untuk FreeLLMAPI, gunakan **Unified API Key** dari halaman **Keys** FreeLLMAPI. Pengaturan lewat UI disarankan.
+- `FREELLMAPI_MODEL` bukan konfigurasi model utama ZERO. FreeLLMAPI hanya menjadi sub-agent; model sub-agent dipilih per kategori di UI.
+
+**Pemisahan key FreeLLMAPI:** key Google/Groq/provider lain dimasukkan ke halaman **Keys** di aplikasi FreeLLMAPI. Setelah itu salin **Unified API Key** FreeLLMAPI (`freellmapi-…`) dari header halaman Keys atau menu tray **Copy Key**, lalu simpan hanya pada kartu **FreeLLMAPI · Sub-agent** di ZERO. Jangan masukkan key Google langsung ke kartu FreeLLMAPI di ZERO.
 
 ### 4. (Rekomendasi) Menjalankan FreeLLMAPI Router Lokal
-Untuk mendapatkan kuota AI tanpa batas (~10.1 Miliar token/bulan dari 87 provider gratis), pilih salah satu cara berikut sesuai sistem Anda:
+FreeLLMAPI dapat merutekan request ke provider/model yang dikonfigurasi. Setiap provider dapat memiliki kuota, batas rate, dan ketersediaan tersendiri; agregasi router tidak menjamin kuota tanpa batas.
 
 **Opsi A — Windows Desktop App (Termudah di Windows 10/11):**
 1. Install **FreeLLMAPI** dari Microsoft Store (atau installer `.exe` dari [GitHub Releases](https://github.com/tashfeenahmed/freellmapi/releases/latest)).
 2. Buka aplikasi -> masuk halaman **Keys**, tambahkan API key gratis Anda (Groq, Google, OpenRouter, Cloudflare, dll.), lalu salin **Unified API Key** (`freellmapi-...`).
-3. Desktop App berjalan di `http://127.0.0.1:31415/v1`. Klik tombol **Auto-Detect Local** di tab Permissions untuk mendeteksi endpoint aktif dan **menyimpan otomatis `FREELLMAPI_BASE_URL` & `FREELLMAPI_MODEL` ke file `.env` lokal** tanpa salah ketik.
+3. Desktop App berjalan di `http://127.0.0.1:31415/v1`. Klik **Auto-Detect Local** di tab Permissions untuk mendeteksi endpoint. URL yang terdeteksi disimpan ke konfigurasi provider ZERO di `.zero_data/provider_config.json`.
 
 **Opsi B — Docker / Server One-Liner (Linux, macOS, WSL):**
 ```bash
 curl -fsSL https://freellmapi.co/install.sh | bash
 ```
-Buka dashboard di `http://localhost:3001`, tambahkan key provider di halaman **Keys**, lalu salin **Unified API Key** (`freellmapi-...`) ke `.env`. Router otomatis melayani endpoint OpenAI-compatible di `http://localhost:3001/v1`.
+Buka dashboard di `http://localhost:3001`, tambahkan key provider di halaman **Keys**, lalu salin **Unified API Key** (`freellmapi-...`) ke panel AI Router ZERO. Router otomatis melayani endpoint OpenAI-compatible di `http://localhost:3001/v1`.
 
 ### 5. (Opsional) Batch Konversi Aset Transparan
 Jika Anda menambahkan gambar JPG baru ke `/public/assets/aistudio/`:
@@ -167,7 +169,17 @@ npm run tauri dev
 ```
 *ZERO akan langsung terbang melayang transparan di atas desktop Windows Anda.*
 
-#### C. Build Release Production Bundle & Auto-Update:
+#### C. ZERO Core otomatis berjalan saat boot Windows
+Backend desktop berjalan terpisah dari jendela Tauri. Untuk menjalankannya tanpa harus membuka UI dan memulihkannya setelah proses gagal:
+1. Buka tab **Permissions & AI Router**.
+2. Pada panel **ZERO Core**, pilih **Install startup task** dan setujui prompt UAC. Task Scheduler mendaftarkan task `ZERO Core` untuk berjalan sebagai `SYSTEM` saat boot, dengan restart-on-failure.
+3. Tutup jendela ZERO untuk menutup UI saja; task/Core tetap berjalan. Gunakan **Remove startup task** untuk menghapus task boot. Penghapusan task tidak menghapus konfigurasi maupun data.
+
+Runtime dan data desktop berada di `%APPDATA%\com.zero.assistant\desktop-runtime`; secret disimpan di `.zero_data` dan dilindungi DPAPI Windows. API Core lokal memakai token autentikasi yang juga tersimpan di data directory. Fitur startup task hanya tersedia pada Windows; reboot/recovery dan operasi jangka panjang tetap perlu diuji pada mesin target.
+
+Untuk wake word, aktifkan **ZERO ONLINE Wake** di tab **Permissions & AI Router**. Task `ZERO Voice Wake` berjalan hanya pada sesi pengguna yang login dan listener tetap aktif selama fitur diaktifkan. Unduhan model pertama sekitar 466 MB dan disimpan di `.zero_data\voice\ggml-small.bin`; transkripsi audio berjalan lokal, sementara teks dan jawaban tetap memakai provider ZERO. Ucapkan “berhenti” atau matikan fitur suara untuk menjeda percakapan. Jika suara TTS Indonesia belum terpasang di Windows, ZERO memakai suara default Windows. Build desktop Windows memerlukan **.NET 10 SDK**; installer hasil build tidak memerlukan SDK.
+
+#### D. Build Release Production Bundle & Auto-Update:
 ```bash
 npm run build:release
 npm start
@@ -176,11 +188,11 @@ Perintah `npm run build:release` menghasilkan frontend production (`dist/`), ars
 
 ZERO OS juga memiliki sistem **Auto-Update & Release Status** bawaan di tab **Permissions** yang otomatis mengecek rilis terbaru dari GitHub (`zazanew88/zero`) dan mendukung pembaruan satu klik (**Update Now**).
 
-#### D. Build Installer `.exe` Windows (Lokal & GitHub Actions):
+#### E. Build Installer `.exe` Windows (Lokal & GitHub Actions):
 ```bash
 npm run tauri build
 ```
-Build desktop akan menyiapkan frontend, backend API, dan runtime Node.js yang dipaketkan bersama installer. Backend dijalankan otomatis saat aplikasi dibuka dan dimatikan saat aplikasi ditutup; data runtime disimpan di direktori data aplikasi pengguna. File installer siap pakai akan dihasilkan di folder `src-tauri/target/release/bundle/nsis/` atau `src-tauri/target/release/zero.exe`. Setiap push tag `v*` ke GitHub juga otomatis memicu workflow `.github/workflows/release.yml` untuk membangun installer `.exe` / `.msi` Windows secara otomatis dan mengunggahnya ke GitHub Releases.
+Build desktop menyiapkan frontend, backend API, runtime Node.js, dan helper voice lokal sebelum resource dimasukkan ke installer. ZERO Core dapat berjalan terpisah dari UI melalui task `ZERO Core`; menutup jendela tidak menghentikan task tersebut. Runtime aktif dan data pengguna berada di direktori data aplikasi. Installer siap pakai dihasilkan di `src-tauri/target/release/bundle/nsis/` atau `src-tauri/target/release/zero.exe`. Setiap push tag `v*` ke GitHub memicu workflow `.github/workflows/release.yml` untuk membangun dan mengunggah installer `.exe` / `.msi`.
 
 ---
 

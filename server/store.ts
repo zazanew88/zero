@@ -3,6 +3,7 @@ import path from 'path';
 import dns from 'dns/promises';
 import net from 'net';
 import crypto from 'crypto';
+import { readProtectedFile, writeProtectedFile } from './secureStorage';
 
 export type MemoryCategory = 'preference' | 'project_fact' | 'task_note' | 'contact';
 export type MemorySourceChannel = 'desktop' | 'voice' | 'telegram' | 'whatsapp' | 'scheduler';
@@ -57,6 +58,18 @@ export interface WhatsAppSessionConfig {
 export interface ChannelSessionsStore {
   telegram: TelegramSessionConfig[];
   whatsapp: WhatsAppSessionConfig[];
+}
+
+export interface InboundChannelEvent {
+  id: string;
+  channel: 'telegram' | 'whatsapp';
+  sessionId: string;
+  peerId: string;
+  peerName: string;
+  payload: Record<string, any>;
+  receivedAt: string;
+  attempts: number;
+  lastError: string | null;
 }
 
 export interface ScheduledTask {
@@ -114,6 +127,9 @@ export interface ZeroPersistentStore {
   schedulerLogs: SchedulerRunLog[];
   skills: SkillDefinition[];
   channels: ChannelSessionsStore;
+  inboundQueue: InboundChannelEvent[];
+  failedInboundEvents: InboundChannelEvent[];
+  processedInboundIds: string[];
   hermesBridge: HermesBridgeConfig;
 }
 
@@ -171,10 +187,73 @@ const DEFAULT_SKILLS: SkillDefinition[] = [
 export function createStoreManager(baseDir: string) {
   const dataDir = path.join(baseDir, '.zero_data');
   const storeFile = path.join(dataDir, 'zero_store.json');
+  const secretsFile = path.join(dataDir, 'channel_secrets.bin');
+  let persistedSecretsJson = readProtectedFile(secretsFile);
+  const persistedSecrets = persistedSecretsJson ? JSON.parse(persistedSecretsJson) : null;
+
+  function collectSecrets(): Record<string, unknown> {
+    return {
+      telegram: store.channels.telegram.map(({ id, botToken, webhookSecret }) => ({ id, botToken, webhookSecret })),
+      whatsapp: store.channels.whatsapp.map(({ id, accessToken, verifyToken, appSecret }) => ({
+        id, accessToken, verifyToken, appSecret
+      })),
+      hermesBridge: {
+        hermesApiKey: store.hermesBridge.hermesApiKey,
+        bridgeSecret: store.hermesBridge.bridgeSecret
+      }
+    };
+  }
+
+  function mergeSecrets(target: ZeroPersistentStore, secrets: Record<string, any>) {
+    const telegramSecrets = new Map(
+      (Array.isArray(secrets.telegram) ? secrets.telegram : []).map((item: any) => [item.id, item])
+    );
+    const whatsappSecrets = new Map(
+      (Array.isArray(secrets.whatsapp) ? secrets.whatsapp : []).map((item: any) => [item.id, item])
+    );
+    for (const session of target.channels.telegram) {
+      const saved = telegramSecrets.get(session.id) as any;
+      session.botToken = String(saved?.botToken || '');
+      session.webhookSecret = String(saved?.webhookSecret || '');
+    }
+    for (const session of target.channels.whatsapp) {
+      const saved = whatsappSecrets.get(session.id) as any;
+      session.accessToken = String(saved?.accessToken || '');
+      session.verifyToken = String(saved?.verifyToken || '');
+      session.appSecret = String(saved?.appSecret || '');
+    }
+    target.hermesBridge.hermesApiKey = String(secrets.hermesBridge?.hermesApiKey || '');
+    target.hermesBridge.bridgeSecret = String(secrets.hermesBridge?.bridgeSecret || '');
+  }
+
+  function stripSecrets(serialized: ZeroPersistentStore): ZeroPersistentStore {
+    const sanitized = JSON.parse(JSON.stringify(serialized)) as ZeroPersistentStore;
+    for (const session of sanitized.channels.telegram) {
+      session.botToken = '';
+      session.webhookSecret = '';
+    }
+    for (const session of sanitized.channels.whatsapp) {
+      session.accessToken = '';
+      session.verifyToken = '';
+      session.appSecret = '';
+    }
+    sanitized.hermesBridge.hermesApiKey = '';
+    sanitized.hermesBridge.bridgeSecret = '';
+    return sanitized;
+  }
 
   function loadStore(): ZeroPersistentStore {
     try {
       fs.mkdirSync(dataDir, { recursive: true });
+      if (!fs.existsSync(storeFile)) {
+        const recoverableBackups = fs.readdirSync(dataDir)
+          .filter((name) => name.startsWith(`${path.basename(storeFile)}.bak.`))
+          .map((name) => path.join(dataDir, name))
+          .sort((a, b) => fs.statSync(b).mtimeMs - fs.statSync(a).mtimeMs);
+        if (recoverableBackups.length > 0) {
+          fs.renameSync(recoverableBackups[0], storeFile);
+        }
+      }
       if (fs.existsSync(storeFile)) {
         const parsed = JSON.parse(fs.readFileSync(storeFile, 'utf8'));
         const existingSkills: SkillDefinition[] = Array.isArray(parsed.skills) ? parsed.skills : [];
@@ -188,7 +267,7 @@ export function createStoreManager(baseDir: string) {
 
         const rawBridge = parsed.hermesBridge || {};
 
-        return {
+        const loadedStore: ZeroPersistentStore = {
           memories: Array.isArray(parsed.memories) ? parsed.memories : [],
           scheduledTasks: Array.isArray(parsed.scheduledTasks) ? parsed.scheduledTasks : [],
           schedulerLogs: Array.isArray(parsed.schedulerLogs) ? parsed.schedulerLogs : [],
@@ -231,6 +310,9 @@ export function createStoreManager(baseDir: string) {
               createdAt: String(s.createdAt || new Date().toISOString())
             }))
           },
+          inboundQueue: Array.isArray(parsed.inboundQueue) ? parsed.inboundQueue : [],
+          failedInboundEvents: Array.isArray(parsed.failedInboundEvents) ? parsed.failedInboundEvents : [],
+          processedInboundIds: Array.isArray(parsed.processedInboundIds) ? parsed.processedInboundIds : [],
           hermesBridge: {
             enabled: typeof rawBridge.enabled === 'boolean' ? rawBridge.enabled : true,
             hermesApiUrl: String(rawBridge.hermesApiUrl || 'http://127.0.0.1:8642'),
@@ -251,9 +333,16 @@ export function createStoreManager(baseDir: string) {
             lastError: rawBridge.lastError || null
           }
         };
+        if (persistedSecrets) {
+          mergeSecrets(loadedStore, persistedSecrets);
+        }
+        return loadedStore;
       }
     } catch (err) {
-      console.warn('Could not load .zero_data/zero_store.json, initializing clean store:', err);
+      throw new Error(
+        `Could not load persistent ZERO store at ${storeFile}; the existing file was preserved. ` +
+        `${err instanceof Error ? err.message : String(err)}`
+      );
     }
 
     return {
@@ -265,6 +354,9 @@ export function createStoreManager(baseDir: string) {
         telegram: [],
         whatsapp: []
       },
+      inboundQueue: [],
+      failedInboundEvents: [],
+      processedInboundIds: [],
       hermesBridge: {
         enabled: true,
         hermesApiUrl: 'http://127.0.0.1:8642',
@@ -283,25 +375,69 @@ export function createStoreManager(baseDir: string) {
 
   const store: ZeroPersistentStore = loadStore();
 
-  function saveStore() {
+  function saveStore(): boolean {
+    let previousSecretsFile: Buffer | null = null;
+    let secretsChanged = false;
+    let temporaryStoreFile: string | null = null;
     try {
       fs.mkdirSync(dataDir, { recursive: true });
-      const tmpFile = path.join(dataDir, `zero_store.json.tmp.${Date.now()}.${Math.random().toString(36).slice(2, 7)}`);
-      fs.writeFileSync(tmpFile, JSON.stringify(store, null, 2), 'utf8');
-      try {
-        fs.renameSync(tmpFile, storeFile);
-      } catch {
-        // Fallback for Windows if target file is momentarily open
-        fs.copyFileSync(tmpFile, storeFile);
-        try { fs.unlinkSync(tmpFile); } catch {}
+      const secretsJson = JSON.stringify(collectSecrets());
+      secretsChanged = secretsJson !== persistedSecretsJson;
+      if (secretsChanged) {
+        if (fs.existsSync(secretsFile)) previousSecretsFile = fs.readFileSync(secretsFile);
+        writeProtectedFile(secretsFile, secretsJson);
       }
+
+      temporaryStoreFile = path.join(dataDir, `zero_store.json.tmp.${Date.now()}.${Math.random().toString(36).slice(2, 7)}`);
+      fs.writeFileSync(temporaryStoreFile, JSON.stringify(stripSecrets(store), null, 2), { encoding: 'utf8', mode: 0o600 });
+      try {
+        fs.renameSync(temporaryStoreFile, storeFile);
+      } catch (renameError) {
+        if (!fs.existsSync(storeFile)) throw renameError;
+        const backupFile = `${storeFile}.bak.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 7)}`;
+        fs.renameSync(storeFile, backupFile);
+        try {
+          fs.renameSync(temporaryStoreFile, storeFile);
+        } catch (replaceError) {
+          if (!fs.existsSync(storeFile) && fs.existsSync(backupFile)) {
+            fs.renameSync(backupFile, storeFile);
+          }
+          throw replaceError;
+        }
+        try {
+          fs.unlinkSync(backupFile);
+        } catch (cleanupError) {
+          console.error('Failed to remove ZERO store backup file:', cleanupError);
+        }
+      }
+      temporaryStoreFile = null;
+      persistedSecretsJson = secretsJson;
+      return true;
     } catch (err) {
+      if (temporaryStoreFile && fs.existsSync(temporaryStoreFile)) {
+        try {
+          fs.unlinkSync(temporaryStoreFile);
+        } catch (cleanupError) {
+          console.error('Failed to remove temporary ZERO store file:', cleanupError);
+        }
+      }
+      if (secretsChanged) {
+        try {
+          if (previousSecretsFile) fs.writeFileSync(secretsFile, previousSecretsFile, { mode: 0o600 });
+          else if (fs.existsSync(secretsFile)) fs.unlinkSync(secretsFile);
+        } catch (rollbackError) {
+          console.error('Failed to roll back protected channel secrets:', rollbackError);
+        }
+      }
       console.error('Failed to persist ZERO store:', err);
+      return false;
     }
   }
 
   // Ensure store file exists on boot
-  saveStore();
+  if (!saveStore()) {
+    throw new Error('Failed to initialize persistent ZERO store.');
+  }
 
   return { store, saveStore };
 }

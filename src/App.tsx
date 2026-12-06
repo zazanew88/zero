@@ -9,6 +9,7 @@ import {
 import { FloatingAvatar } from './components/FloatingAvatar';
 import { MessagingHub } from './components/MessagingHub';
 import { AutonomyHub } from './components/AutonomyHub';
+import { resolveVoiceCommand, type VoiceCommandAction } from '../shared/voiceCommands';
 
 interface AgentStepTrace {
   step: number;
@@ -51,7 +52,29 @@ interface ChatMessage {
   imagePreview?: string;
 }
 
+interface CoreStatus {
+  running: boolean;
+  uptimeSeconds: number;
+  apiAuthEnabled: boolean;
+  startupTask: {
+    supported: boolean;
+    installed: boolean;
+    startsAtBoot: boolean;
+    restartOnFailure: boolean;
+  };
+}
+
+interface VoiceRuntimeStatus {
+  wakeWordEnabled: boolean;
+  modelReady: boolean;
+  localProcessing: boolean;
+  listeningActive: boolean;
+  listenerStatus: string;
+}
+
 export default function App() {
+  const isDesktopShell =
+    window.location.protocol === 'tauri:' || window.location.hostname === 'tauri.localhost';
   const [activeTab, setActiveTab] = useState<'command' | 'hermes' | 'deepai' | 'autonomy' | 'channels' | 'files' | 'terminal' | 'system' | 'permissions'>('command');
   const [isOverlayOnly, setIsOverlayOnly] = useState(false);
   
@@ -70,6 +93,7 @@ export default function App() {
   const [expandedTraces, setExpandedTraces] = useState<Record<string, boolean>>({});
   const visionInputRef = useRef<HTMLInputElement>(null);
   const chatEndRef = useRef<HTMLDivElement>(null);
+  const lastVoiceEventId = useRef(0);
 
   // Preload speech synthesis voices
   useEffect(() => {
@@ -84,7 +108,7 @@ export default function App() {
     }
   }, []);
   const [hermesMessages, setHermesMessages] = useState<ChatMessage[]>([
-    { role: 'assistant', text: 'Hermes Agent (Nous Hermes 3 architecture) initialized. Ready for multi-step reasoning, architectural decomposition, and failover-protected execution.', time: 'Just now', provider: 'Nous Hermes 3 / Failover Router' }
+    { role: 'assistant', text: 'Hermes Agent ZERO initialized. This agent uses the configured ZERO provider router; it is separate from the optional Hermes Bridge.', time: 'Just now', provider: 'ZERO provider router' }
   ]);
   const [hermesInput, setHermesInput] = useState('');
   const [hermesThinking, setHermesThinking] = useState(false);
@@ -100,30 +124,52 @@ export default function App() {
 
   // FreeLLMAPI & AI Provider Router State
   const [providerConfig, setProviderConfig] = useState<{
-    mode: 'auto' | 'gemini' | 'freellmapi';
+    mode: 'gemini' | 'unlid';
     autoRouting: boolean;
+    unlidBaseUrl: string;
     freellmApiUrl: string;
-    defaultModel: string;
+    unlidModel: string;
+    freeLlmSubAgentsEnabled: boolean;
+    topModels: Record<string, { gemini: string; freellmapi: string; agent: string; label: string; rankReason?: string }>;
   }>({
-    mode: 'auto',
+    mode: 'unlid',
     autoRouting: true,
+    unlidBaseUrl: 'https://api.unlid.ai/v1',
     freellmApiUrl: 'http://localhost:3001/v1',
-    defaultModel: 'auto'
+    unlidModel: 'glm-5.3-flash-uncensored',
+    freeLlmSubAgentsEnabled: true,
+    topModels: {}
   });
+  const [providerKeyStatus, setProviderKeyStatus] = useState({
+    unlid: false,
+    gemini: false,
+    freellmapi: false
+  });
+  const [providerKeyInputs, setProviderKeyInputs] = useState({
+    unlid: '',
+    gemini: '',
+    freellmapi: ''
+  });
+  const [savingProviderKey, setSavingProviderKey] = useState<string | null>(null);
   const [hasFreeLlmApiKey, setHasFreeLlmApiKey] = useState(false);
   const [detectingFreeLlm, setDetectingFreeLlm] = useState(false);
   const [detectResult, setDetectResult] = useState<{
     detectedUrl: string | null;
     models: string[];
     source: string;
-    envSaved?: boolean;
-    updatedEnvKeys?: string[];
+    configSaved?: boolean;
+    configPath?: string | null;
   } | null>(null);
   const [topModelCatalog, setTopModelCatalog] = useState<Record<string, { gemini: string; freellmapi: string; agent: string; label: string; rankReason: string }>>({});
   const [jobs, setJobs] = useState<JobInfo[]>([]);
   const [providerStatus, setProviderStatus] = useState<any>(null);
   const [testingProviders, setTestingProviders] = useState(false);
   const [savingProvider, setSavingProvider] = useState(false);
+  const [providerSaveFeedback, setProviderSaveFeedback] = useState<{ ok: boolean; message: string } | null>(null);
+  const [coreStatus, setCoreStatus] = useState<CoreStatus | null>(null);
+  const [voiceStatus, setVoiceStatus] = useState<VoiceRuntimeStatus | null>(null);
+  const [coreTaskBusy, setCoreTaskBusy] = useState(false);
+  const [coreTaskFeedback, setCoreTaskFeedback] = useState<{ ok: boolean; message: string } | null>(null);
 
   // Auto-Update & Release State
   const [updateInfo, setUpdateInfo] = useState<{
@@ -175,6 +221,8 @@ export default function App() {
     fetchSystemState();
     fetchProviderConfig();
     fetchJobs();
+    void fetchCoreStatus();
+    void fetchVoiceStatus();
     checkForUpdates(true);
 
     const timer = setInterval(() => {
@@ -182,6 +230,49 @@ export default function App() {
     }, 15 * 60 * 1000);
     return () => clearInterval(timer);
   }, []);
+
+  useEffect(() => {
+    if (!isDesktopShell) return;
+    const pollVoiceEvents = async () => {
+      try {
+        const response = await fetch(`/api/system/voice/events?after=${lastVoiceEventId.current}`);
+        if (!response.ok) return;
+        const data = await response.json() as {
+          events: Array<{ id: number; type: string; text: string; createdAt: string }>;
+        };
+        for (const event of data.events) {
+          lastVoiceEventId.current = Math.max(lastVoiceEventId.current, event.id);
+          if (event.type === 'wake') {
+            setIsListening(true);
+            const { invoke } = await import('@tauri-apps/api/core');
+            await invoke('show_zero_window');
+          } else if (event.type === 'user' || event.type === 'assistant' || event.type === 'error') {
+            setMessages((previous) => [...previous, {
+              role: event.type === 'user' ? 'user' : 'assistant',
+              text: event.text,
+              time: new Date(event.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+              provider: event.type === 'user' ? undefined : 'ZERO Local Voice'
+            }]);
+            if (event.type === 'user') {
+              const command = resolveVoiceCommand(event.text);
+              if (command) applyVoiceCommand(command.action);
+            }
+          } else if (event.type === 'status') {
+            setSpeechOverride(event.text);
+            if (/dijeda|dinonaktifkan|belum dimulai/i.test(event.text)) setIsListening(false);
+          }
+        }
+        void fetchVoiceStatus();
+      } catch (error) {
+        console.error('Failed to poll ZERO voice events:', error);
+      }
+    };
+    void pollVoiceEvents();
+    const timer = window.setInterval(() => void pollVoiceEvents(), 800);
+    return () => {
+      window.clearInterval(timer);
+    };
+  }, [isDesktopShell]);
 
   useEffect(() => {
     chatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -211,6 +302,16 @@ export default function App() {
       } catch (err) {
         console.warn('Tauri toggle_overlay_mode call skipped:', err);
       }
+    }
+  };
+
+  const applyVoiceCommand = (action: VoiceCommandAction) => {
+    if (action === 'overlay_only') {
+      setIsOverlayOnly(true);
+    } else if (action === 'dashboard') {
+      setIsOverlayOnly(false);
+    } else {
+      setAvatarCommand({ type: action, seq: Date.now() });
     }
   };
 
@@ -355,13 +456,17 @@ export default function App() {
   const fetchProviderConfig = async () => {
     try {
       const res = await fetch('/api/ai/providers');
+      if (!res.ok) throw new Error(`Provider config request failed with HTTP ${res.status}`);
       const data = await res.json();
       if (data.config) {
         setProviderConfig(data.config);
       }
-      if (typeof data.hasFreeLlmApiKey === 'boolean') {
-        setHasFreeLlmApiKey(data.hasFreeLlmApiKey);
-      }
+      setProviderKeyStatus({
+        unlid: Boolean(data.hasUnlidKey),
+        gemini: Boolean(data.hasGeminiKey),
+        freellmapi: Boolean(data.hasFreeLlmApiKey)
+      });
+      setHasFreeLlmApiKey(Boolean(data.hasFreeLlmApiKey));
       if (data.topModelCatalog) {
         setTopModelCatalog(data.topModelCatalog);
       }
@@ -370,17 +475,69 @@ export default function App() {
     }
   };
 
+  const fetchCoreStatus = async () => {
+    try {
+      const res = await fetch('/api/system/core/status');
+      if (!res.ok) throw new Error(`ZERO Core status failed with HTTP ${res.status}`);
+      setCoreStatus(await res.json());
+    } catch (error) {
+      console.error('Failed to fetch ZERO Core status:', error);
+    }
+  };
+
+  const fetchVoiceStatus = async () => {
+    try {
+      const response = await fetch('/api/system/voice/status');
+      if (!response.ok) throw new Error(`ZERO voice status failed with HTTP ${response.status}`);
+      setVoiceStatus(await response.json());
+    } catch (error) {
+      console.error('Failed to fetch ZERO voice status:', error);
+    }
+  };
+
+  const manageCoreStartupTask = async (
+    action: 'Install' | 'Uninstall' | 'InstallVoiceWake' | 'UninstallVoiceWake'
+  ) => {
+    setCoreTaskBusy(true);
+    setCoreTaskFeedback(null);
+    try {
+      const { invoke } = await import('@tauri-apps/api/core');
+      const message = await invoke<string>('manage_zero_core_startup', { action });
+      setCoreTaskFeedback({ ok: true, message });
+      await fetchCoreStatus();
+      await fetchVoiceStatus();
+    } catch (error) {
+      console.error(`ZERO Core startup task ${action.toLowerCase()} failed:`, error);
+      setCoreTaskFeedback({
+        ok: false,
+        message: error instanceof Error ? error.message : String(error)
+      });
+    } finally {
+      setCoreTaskBusy(false);
+    }
+  };
+
   const detectFreeLlmEndpoint = async () => {
     setDetectingFreeLlm(true);
     try {
       const res = await fetch('/api/ai/providers/detect');
+      if (!res.ok) throw new Error(`FreeLLMAPI detection failed with HTTP ${res.status}`);
       const data = await res.json();
       setDetectResult(data);
       if (data.detectedUrl) {
         setProviderConfig(prev => ({ ...prev, freellmApiUrl: data.detectedUrl }));
       }
+      setProviderSaveFeedback(data.configSaved
+        ? { ok: true, message: `Endpoint tersimpan di ${data.configPath}` }
+        : data.detectedUrl
+          ? { ok: false, message: 'Endpoint terdeteksi tetapi konfigurasi gagal disimpan.' }
+          : null);
     } catch (err) {
       console.error('Failed to detect FreeLLMAPI endpoint:', err);
+      setProviderSaveFeedback({
+        ok: false,
+        message: err instanceof Error ? err.message : 'Gagal mendeteksi endpoint FreeLLMAPI.'
+      });
     } finally {
       setDetectingFreeLlm(false);
     }
@@ -399,16 +556,29 @@ export default function App() {
 
   const saveProviderConfig = async (newConfig: Partial<typeof providerConfig>) => {
     setSavingProvider(true);
+    setProviderSaveFeedback(null);
     try {
       const updated = { ...providerConfig, ...newConfig };
-      setProviderConfig(updated);
-      await fetch('/api/ai/providers', {
+      const res = await fetch('/api/ai/providers', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(updated)
       });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        throw new Error(data.error || `Provider config save failed with HTTP ${res.status}`);
+      }
+      setProviderConfig(data.config);
+      setProviderSaveFeedback({
+        ok: true,
+        message: `Konfigurasi tersimpan di ${data.configPath}`
+      });
     } catch (err) {
       console.error('Failed to save provider config:', err);
+      setProviderSaveFeedback({
+        ok: false,
+        message: err instanceof Error ? err.message : 'Gagal menyimpan konfigurasi provider.'
+      });
     } finally {
       setSavingProvider(false);
     }
@@ -418,12 +588,52 @@ export default function App() {
     setTestingProviders(true);
     try {
       const res = await fetch('/api/ai/providers/test');
+      if (!res.ok) throw new Error(`Provider test failed with HTTP ${res.status}`);
       const data = await res.json();
       setProviderStatus(data);
     } catch (err: any) {
       setProviderStatus({ error: err.message });
     } finally {
       setTestingProviders(false);
+    }
+  };
+
+  const saveProviderApiKey = async (
+    provider: 'unlid' | 'gemini' | 'freellmapi',
+    clear = false
+  ) => {
+    setSavingProviderKey(provider);
+    setProviderSaveFeedback(null);
+    try {
+      const res = await fetch('/api/ai/providers/key', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(clear
+          ? { provider, clear: true }
+          : { provider, apiKey: providerKeyInputs[provider] })
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        throw new Error(data.error || `${provider} API key save failed with HTTP ${res.status}`);
+      }
+      const configured = Boolean(data.configured);
+      setProviderKeyStatus((previous) => ({ ...previous, [provider]: configured }));
+      if (provider === 'freellmapi') setHasFreeLlmApiKey(configured);
+      setProviderKeyInputs((previous) => ({ ...previous, [provider]: '' }));
+      setProviderSaveFeedback({
+        ok: true,
+        message: clear
+          ? `API key ${provider} dihapus.`
+          : `API key ${provider} tersimpan terlindungi di ${data.configPath}`
+      });
+    } catch (err) {
+      console.error(`Failed to save ${provider} API key:`, err);
+      setProviderSaveFeedback({
+        ok: false,
+        message: err instanceof Error ? err.message : `Gagal menyimpan API key ${provider}.`
+      });
+    } finally {
+      setSavingProviderKey(null);
     }
   };
 
@@ -575,48 +785,12 @@ export default function App() {
     const text = rawText.trim() || (currentImage ? 'Analisis gambar/screenshot ini secara detail dan rangkum temuan utamanya.' : '');
     if (!text) return;
 
-    // Check direct spatial/avatar voice commands first (when no image attached)
+    // Handle direct desktop commands before sending ordinary conversation to the model.
     if (!currentImage) {
-      const lower = text.toLowerCase();
-      if (/(terbang ke kiri|geser ke kiri|ke kiri)/.test(lower)) {
-        setAvatarCommand({ type: 'fly_left', seq: Date.now() });
-        speakText('Baik, ZERO meluncur ke sisi kiri layar.');
-        if (!textToSend) setInputMessage('');
-        return;
-      }
-      if (/(terbang ke kanan|geser ke kanan|ke kanan)/.test(lower)) {
-        setAvatarCommand({ type: 'fly_right', seq: Date.now() });
-        speakText('Siap, ZERO bergerak ke sisi kanan layar.');
-        if (!textToSend) setInputMessage('');
-        return;
-      }
-      if (/(terbang acak|terbang bebas|keliling)/.test(lower)) {
-        setAvatarCommand({ type: 'fly_random', seq: Date.now() });
-        speakText('Meluncur menjelajahi layar desktop Anda!');
-        if (!textToSend) setInputMessage('');
-        return;
-      }
-      if (/(mode tidur|tidurlah|zero tidur)/.test(lower)) {
-        setAvatarCommand({ type: 'sleep', seq: Date.now() });
-        speakText('Baik, ZERO masuk mode tidur standby.');
-        if (!textToSend) setInputMessage('');
-        return;
-      }
-      if (/(bangun|wake up|zero bangun)/.test(lower)) {
-        setAvatarCommand({ type: 'wake', seq: Date.now() });
-        speakText('ZERO aktif kembali dan siap membantu!');
-        if (!textToSend) setInputMessage('');
-        return;
-      }
-      if (/(mode overlay|sembunyikan dashboard)/.test(lower)) {
-        setIsOverlayOnly(true);
-        speakText('Mengaktifkan mode overlay transparan.');
-        if (!textToSend) setInputMessage('');
-        return;
-      }
-      if (/(buka workspace|tampilkan dashboard)/.test(lower)) {
-        setIsOverlayOnly(false);
-        speakText('Menampilkan workspace dashboard ZERO.');
+      const command = resolveVoiceCommand(text);
+      if (command) {
+        applyVoiceCommand(command.action);
+        speakText(command.reply);
         if (!textToSend) setInputMessage('');
         return;
       }
@@ -646,7 +820,8 @@ export default function App() {
         : {
             message: text,
             autoRoute: providerConfig.autoRouting,
-            sourceChannel: shouldSpeak ? 'voice' : 'desktop'
+            sourceChannel: shouldSpeak ? 'voice' : 'desktop',
+            history: messages.slice(-12).map(({ role, text: historyText }) => ({ role, text: historyText }))
           };
 
       const res = await fetch(endpoint, {
@@ -766,6 +941,18 @@ export default function App() {
   };
 
   const toggleListening = () => {
+    if (isDesktopShell) {
+      const route = isListening ? '/api/system/voice/deactivate' : '/api/system/voice/activate';
+      void fetch(route, { method: 'POST' }).then((response) => {
+        if (!response.ok) throw new Error(`ZERO voice activation failed with HTTP ${response.status}`);
+        setIsListening(!isListening);
+      }).catch((error) => {
+        console.error('ZERO voice activation failed:', error);
+        setCoreTaskFeedback({ ok: false, message: String(error) });
+      });
+      return;
+    }
+
     if (isListening) {
       setIsListening(false);
       return;
@@ -1214,11 +1401,11 @@ export default function App() {
             <div className="relative overflow-hidden rounded-2xl bg-gradient-to-r from-purple-950/60 via-slate-900 to-slate-900 border border-purple-900/50 p-6 flex flex-col md:flex-row items-center justify-between gap-6 shadow-xl">
               <div className="space-y-2 z-10">
                 <div className="flex items-center gap-2 text-purple-400 text-xs font-mono uppercase tracking-wider">
-                  <Bot className="w-4 h-4 animate-pulse" /> Nous Hermes 3 Agent Integration
+                  <Bot className="w-4 h-4 animate-pulse" /> Hermes Agent ZERO
                 </div>
                 <h2 className="text-2xl md:text-3xl font-bold tracking-tight text-white">Hermes Autonomous Reasoning Agent</h2>
                 <p className="text-sm text-slate-400 max-w-xl">
-                  Gunakan agen Hermes untuk dekomposisi masalah kompleks, perencanaan tugas multi-langkah, dan analisis arsitektur mendalam.
+                  Agen ini memakai orchestrator/provider ZERO; integrasi ke Hermes Gateway eksternal tersedia terpisah melalui Hermes Bridge.
                 </p>
               </div>
             </div>
@@ -1572,6 +1759,116 @@ export default function App() {
         {/* TAB 7: PERMISSIONS & SECURITY */}
         {activeTab === 'permissions' && (
           <div className="flex-1 flex flex-col gap-6">
+            <section className="rounded-2xl bg-slate-900/60 border border-cyan-900/50 p-5 space-y-4">
+              <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+                <div className="space-y-1">
+                  <h3 className="text-base font-bold text-white">ZERO Core Background Runtime</h3>
+                  <p className="text-xs text-slate-400">
+                    Backend tetap berjalan saat jendela ditutup. Startup Task Windows dapat memulai Core saat boot dan mencoba ulang setelah proses gagal.
+                  </p>
+                  <p className="text-[11px] text-amber-300/90">
+                    Instalasi memerlukan persetujuan UAC dan menjalankan Core sebagai SYSTEM; API lokal dilindungi token yang hanya tersedia bagi akun aplikasi.
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className={`px-2.5 py-1 rounded-lg border text-[11px] font-mono ${
+                    coreStatus?.running
+                      ? 'text-emerald-300 bg-emerald-500/10 border-emerald-500/30'
+                      : 'text-amber-300 bg-amber-500/10 border-amber-500/30'
+                  }`}>
+                    {coreStatus?.running ? `CORE ONLINE · ${Math.floor(coreStatus.uptimeSeconds / 60)}m` : 'MEMERIKSA CORE'}
+                  </span>
+                  {coreStatus?.startupTask.installed ? (
+                    <button
+                      type="button"
+                      disabled={!isDesktopShell || coreTaskBusy}
+                      onClick={() => void manageCoreStartupTask('Uninstall')}
+                      className="px-3 py-2 rounded-lg bg-rose-500/10 border border-rose-500/30 text-rose-200 text-xs disabled:opacity-50"
+                    >
+                      {coreTaskBusy ? 'Memproses...' : 'Hapus Startup Task'}
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={!isDesktopShell || !coreStatus?.startupTask.supported || coreTaskBusy}
+                      onClick={() => void manageCoreStartupTask('Install')}
+                      className="px-3 py-2 rounded-lg bg-cyan-500/15 border border-cyan-500/40 text-cyan-200 text-xs disabled:opacity-50"
+                    >
+                      {coreTaskBusy ? 'Memproses UAC...' : 'Aktifkan Core Saat Boot'}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => void fetchCoreStatus()}
+                    className="p-2 rounded-lg bg-slate-800 border border-slate-700 text-slate-300"
+                    aria-label="Refresh ZERO Core status"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
+              {coreStatus && (
+                <div className="text-[11px] font-mono text-slate-400">
+                  Boot task: {coreStatus.startupTask.installed
+                    ? `${coreStatus.startupTask.startsAtBoot ? 'ON BOOT' : 'TRIGGER TIDAK VALID'} · ${coreStatus.startupTask.restartOnFailure ? 'RECOVERY ON' : 'TANPA RECOVERY'}`
+                    : coreStatus.startupTask.supported ? 'BELUM DIPASANG' : 'WINDOWS ONLY'}
+                  <span className="text-slate-600 px-2">·</span>
+                  API token auth: {coreStatus.apiAuthEnabled ? 'AKTIF' : 'NONAKTIF (mode development)'}
+                </div>
+              )}
+              {coreTaskFeedback && (
+                <div className={`text-xs ${coreTaskFeedback.ok ? 'text-emerald-300' : 'text-rose-300'}`} role="status">
+                  {coreTaskFeedback.message}
+                </div>
+              )}
+            </section>
+
+            <section className="rounded-2xl bg-slate-900/60 border border-violet-900/50 p-5 space-y-4">
+              <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+                <div className="space-y-1">
+                  <h3 className="text-base font-bold text-white">ZERO Offline Voice Wake</h3>
+                  <p className="text-xs text-slate-400">
+                    Ucapkan “ZERO ONLINE” untuk membuka ZERO dan memulai percakapan suara berkelanjutan. Transkripsi berjalan lokal dengan model Whisper multibahasa.
+                  </p>
+                  <p className="text-[11px] text-amber-300/90">
+                    Mikrofon tetap aktif saat fitur ini dipasang; unduhan model pertama sekitar 466 MB. Audio tidak dikirim untuk transkripsi.
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className={`px-2.5 py-1 rounded-lg border text-[11px] font-mono ${
+                    voiceStatus?.wakeWordEnabled
+                      ? 'text-emerald-300 bg-emerald-500/10 border-emerald-500/30'
+                      : 'text-slate-400 bg-slate-800 border-slate-700'
+                  }`}>
+                    {voiceStatus?.wakeWordEnabled ? 'WAKE WORD AKTIF' : 'WAKE WORD NONAKTIF'}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={!isDesktopShell || coreTaskBusy}
+                    onClick={() => void manageCoreStartupTask(
+                      voiceStatus?.wakeWordEnabled ? 'UninstallVoiceWake' : 'InstallVoiceWake'
+                    )}
+                    className={`px-3 py-2 rounded-lg border text-xs disabled:opacity-50 ${
+                      voiceStatus?.wakeWordEnabled
+                        ? 'bg-rose-500/10 border-rose-500/30 text-rose-200'
+                        : 'bg-violet-500/15 border-violet-500/40 text-violet-200'
+                    }`}
+                  >
+                    {coreTaskBusy
+                      ? 'Memproses...'
+                      : voiceStatus?.wakeWordEnabled ? 'Matikan Voice Wake' : 'Aktifkan ZERO ONLINE'}
+                  </button>
+                </div>
+              </div>
+              <div className="text-[11px] font-mono text-slate-400">
+                Model lokal: {voiceStatus?.modelReady ? 'SIAP' : voiceStatus?.wakeWordEnabled ? 'DIUNDUH SAAT START' : 'BELUM DIUNDUH'}
+                <span className="text-slate-600 px-2">·</span>
+                Status: {voiceStatus?.listenerStatus || 'belum tersedia'}
+                <span className="text-slate-600 px-2">·</span>
+                Pemrosesan: lokal di perangkat
+              </div>
+            </section>
+
             <div className="rounded-2xl bg-slate-900/60 border border-slate-800 p-6">
               <div className="flex items-center gap-3 mb-6">
                 <Shield className="w-6 h-6 text-cyan-400" />
@@ -1617,7 +1914,7 @@ export default function App() {
               </div>
             </div>
 
-            {/* FreeLLMAPI Failover & Multi-Provider Router Panel */}
+            {/* Primary Unlid/Gemini provider and subordinate FreeLLMAPI agents */}
             <div className="rounded-2xl bg-slate-900/60 border border-slate-800 p-6 space-y-6">
               <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-slate-800/80 pb-5">
                 <div className="flex items-center gap-3">
@@ -1626,13 +1923,13 @@ export default function App() {
                   </div>
                   <div>
                     <div className="flex items-center gap-2">
-                      <h3 className="text-lg font-bold text-white">FreeLLMAPI & AI Provider Router</h3>
+                      <h3 className="text-lg font-bold text-white">Hierarki Provider AI</h3>
                       <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-cyan-500/20 text-cyan-300 border border-cyan-500/40">
-                        Anti-Quota Limits
+                        LEAD · FALLBACK · SUB-AGENT
                       </span>
                     </div>
                     <p className="text-xs text-slate-400">
-                      Integrasi FreeLLMAPI (tashfeenahmed/freellmapi): 87 provider gratis, 1,313 model endpoints dengan failover otomatis jika Google Gemini terkena rate limit atau kuota habis.
+                      Unlid memimpin secara default, Gemini menjadi fallback, dan FreeLLMAPI hanya mengerjakan subtask yang didelegasikan.
                     </p>
                   </div>
                 </div>
@@ -1644,7 +1941,7 @@ export default function App() {
                     className="px-4 py-2 bg-cyan-500/15 hover:bg-cyan-500/25 text-xs font-mono font-medium rounded-xl border border-cyan-500/40 text-cyan-300 transition-colors flex items-center gap-2"
                   >
                     <Wifi className={`w-3.5 h-3.5 ${detectingFreeLlm ? 'animate-pulse' : ''}`} />
-                    {detectingFreeLlm ? 'Scanning :3001 & :31415...' : 'Auto-Detect Local'}
+                    {detectingFreeLlm ? 'Scanning :3001 & :31415...' : 'Deteksi FreeLLMAPI lokal'}
                   </button>
                   <button
                     onClick={testProviders}
@@ -1664,9 +1961,9 @@ export default function App() {
                     {detectResult.detectedUrl ? (
                       <>
                         <span className="text-emerald-400 font-bold">{detectResult.source} ditemukan di {detectResult.detectedUrl}</span>
-                        {detectResult.envSaved && (
+                        {detectResult.configSaved && (
                           <span className="px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/40 text-emerald-300 text-[10px]">
-                            Tersimpan otomatis ke .env ({(detectResult.updatedEnvKeys || ['FREELLMAPI_BASE_URL', 'FREELLMAPI_MODEL']).join(', ')})
+                            Tersimpan persisten di konfigurasi ZERO
                           </span>
                         )}
                       </>
@@ -1680,39 +1977,125 @@ export default function App() {
                 </div>
               )}
 
+              {providerSaveFeedback && (
+                <div className={`p-3 rounded-xl border text-xs font-mono ${
+                  providerSaveFeedback.ok
+                    ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
+                    : 'bg-rose-500/10 border-rose-500/30 text-rose-300'
+                }`}>
+                  {providerSaveFeedback.message}
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 xl:grid-cols-3 gap-3">
+                {[
+                  { id: 'unlid' as const, label: 'Unlid.ai · Model utama', hint: 'Key akun Unlid (ul-...)' },
+                  { id: 'gemini' as const, label: 'Google Gemini · Fallback', hint: 'Google AI API key' },
+                  { id: 'freellmapi' as const, label: 'FreeLLMAPI · Sub-agent', hint: 'Unified API key FreeLLMAPI' }
+                ].map((provider) => (
+                  <div key={provider.id} className="p-4 rounded-xl bg-slate-950/80 border border-slate-800 space-y-3">
+                    <div className="flex items-center justify-between gap-3 text-xs font-mono">
+                      <span className="text-slate-300">{provider.label}</span>
+                      <span className={providerKeyStatus[provider.id] ? 'text-emerald-400' : 'text-amber-400'}>
+                        {providerKeyStatus[provider.id] ? 'TERPASANG' : 'BELUM DIATUR'}
+                      </span>
+                    </div>
+                    <input
+                      type="password"
+                      autoComplete="new-password"
+                      value={providerKeyInputs[provider.id]}
+                      onChange={(event) => setProviderKeyInputs((previous) => ({
+                        ...previous,
+                        [provider.id]: event.target.value
+                      }))}
+                      onKeyDown={(event) => {
+                        if (event.key === 'Enter' && providerKeyInputs[provider.id].trim()) {
+                          void saveProviderApiKey(provider.id);
+                        }
+                      }}
+                      placeholder={provider.hint}
+                      aria-label={`${provider.label} API key`}
+                      className="w-full min-w-0 bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-xs font-mono text-white focus:outline-none focus:border-cyan-500"
+                    />
+                    <div className="flex gap-2">
+                      <button
+                        type="button"
+                        disabled={savingProviderKey === provider.id || !providerKeyInputs[provider.id].trim()}
+                        onClick={() => void saveProviderApiKey(provider.id)}
+                        className="px-3 py-2 rounded-lg bg-cyan-500/15 border border-cyan-500/40 text-cyan-300 text-xs disabled:opacity-50"
+                      >
+                        {savingProviderKey === provider.id ? 'Menyimpan...' : 'Simpan key'}
+                      </button>
+                      {providerKeyStatus[provider.id] && (
+                        <button
+                          type="button"
+                          disabled={savingProviderKey === provider.id}
+                          onClick={() => void saveProviderApiKey(provider.id, true)}
+                          className="px-3 py-2 rounded-lg bg-rose-500/10 border border-rose-500/30 text-rose-300 text-xs disabled:opacity-50"
+                        >
+                          Hapus
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+              <p className="text-[10px] text-slate-500">
+                Setiap key disimpan terpisah dan terlindungi di Windows, tidak dikirim kembali ke UI. Test Connection mengirim satu request singkat ke tiap provider yang key-nya tersedia dan dapat memakai saldo/kuota provider.
+              </p>
+
               {/* Status Test Banner */}
               {providerStatus && (
                 <div className="p-4 rounded-xl bg-slate-950/80 border border-slate-800 text-xs font-mono space-y-2">
                   <div className="text-slate-300 font-bold flex items-center gap-2">
                     <Activity className="w-4 h-4 text-cyan-400" /> Connection Test Results:
                   </div>
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-1">
+                  {providerStatus.error && (
+                    <p className="text-rose-300">{providerStatus.error}</p>
+                  )}
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-3 pt-1">
                     <div className="p-3 rounded-lg bg-slate-900 border border-slate-800 flex items-center justify-between">
-                      <span className="text-slate-400">Google Gemini (Native):</span>
+                      <span className="text-slate-400">Unlid {providerConfig.mode === 'unlid' ? 'Primary' : 'Fallback'}:</span>
+                      <span className={`font-bold px-2 py-0.5 rounded ${
+                        providerStatus.unlid?.status === 'online' ? 'text-emerald-400 bg-emerald-500/10' :
+                        providerStatus.unlid?.status === 'missing_key' ? 'text-amber-400 bg-amber-500/10' :
+                        'text-rose-400 bg-rose-500/10'
+                      }`}>
+                        {providerStatus.unlid?.status === 'online' ? 'ONLINE' :
+                         providerStatus.unlid?.status === 'missing_key' ? 'NO API KEY' : 'OFFLINE / ERROR'}
+                      </span>
+                    </div>
+                    <div className="p-3 rounded-lg bg-slate-900 border border-slate-800 flex items-center justify-between">
+                      <span className="text-slate-400">Gemini {providerConfig.mode === 'gemini' ? 'Primary' : 'Fallback'}:</span>
                       <span className={`font-bold px-2 py-0.5 rounded ${
                         providerStatus.gemini?.status === 'online' ? 'text-emerald-400 bg-emerald-500/10' :
                         providerStatus.gemini?.status === 'missing_key' ? 'text-amber-400 bg-amber-500/10' :
                         'text-rose-400 bg-rose-500/10'
                       }`}>
                         {providerStatus.gemini?.status === 'online' ? 'ONLINE (Ready)' :
-                         providerStatus.gemini?.status === 'missing_key' ? 'NO API KEY (Failover Active)' :
+                         providerStatus.gemini?.status === 'missing_key' ? 'NO API KEY' :
                          'OFFLINE / RATE-LIMITED'}
                       </span>
                     </div>
                     <div className="p-3 rounded-lg bg-slate-900 border border-slate-800 flex items-center justify-between">
-                      <span className="text-slate-400">FreeLLMAPI Router ({providerStatus.freellmapi?.endpoint || providerConfig.freellmApiUrl}):</span>
+                      <span className="text-slate-400">FreeLLMAPI Sub-agent:</span>
                       <span className={`font-bold px-2 py-0.5 rounded ${
                         providerStatus.freellmapi?.status === 'online' ? 'text-emerald-400 bg-emerald-500/10' :
                         'text-amber-400 bg-amber-500/10'
                       }`}>
-                        {providerStatus.freellmapi?.status === 'online' ? `ONLINE (${providerStatus.freellmapi?.source || '87 Providers'})` :
-                         'STANDBY / LOCAL OFFLINE'}
+                        {providerStatus.freellmapi?.status === 'online' ? 'ONLINE' :
+                         providerStatus.freellmapi?.status === 'missing_key' ? 'NO API KEY' : 'OFFLINE'}
                       </span>
                     </div>
                   </div>
+                  {providerStatus.unlid?.status === 'error' && (
+                    <p className="text-[11px] text-amber-400/90 pt-1">
+                      Unlid gagal. ZERO mencoba provider lead/fallback sesuai mode dan ketersediaan key; FreeLLMAPI tetap sub-agent dan tidak mengambil alih jawaban utama.
+                    </p>
+                  )}
                   {providerStatus.freellmapi?.status === 'offline' && (
                     <p className="text-[11px] text-amber-400/90 pt-1">
-                      Cara mengaktifkan: install <b>FreeLLMAPI Desktop App</b> (Microsoft Store, port <code>31415</code>) atau jalankan server Docker via <code>curl -fsSL https://freellmapi.co/install.sh | bash</code> (port <code>3001</code>), lalu isi <code>FREELLMAPI_API_KEY</code> (format <code>freellmapi-...</code>) di file <code>.env</code>.
+                      Pastikan endpoint FreeLLMAPI aktif dan Unified API Key benar. FreeLLMAPI hanya dipanggil sebagai sub-agent jika task dipecah.
                     </p>
                   )}
                 </div>
@@ -1720,28 +2103,23 @@ export default function App() {
 
               {/* Mode Selection */}
               <div>
-                <label className="block text-xs font-mono text-slate-300 mb-2">Routing Mode</label>
-                <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                <label className="block text-xs font-mono text-slate-300 mb-2">Provider model utama (provider lain tetap fallback/sub-agent)</label>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                   {[
                     {
-                      id: 'auto',
-                      title: 'Auto Failover (Recommended)',
-                      desc: 'Gunakan Gemini lebih dahulu; jika rate-limited atau tanpa API key, otomatis rute ke FreeLLMAPI.'
+                      id: 'unlid' as const,
+                      title: 'Unlid.ai sebagai Lead (Recommended)',
+                      desc: 'Unlid memimpin dengan model utama pilihan Anda. Jika gagal, ZERO mencoba Gemini; FreeLLMAPI hanya menjadi sub-agent.'
                     },
                     {
-                      id: 'freellmapi',
-                      title: 'FreeLLMAPI Router Only',
-                      desc: 'Pakai 87 provider gratis (Llama 3.3, Mistral, Qwen) tanpa batas token kuota.'
-                    },
-                    {
-                      id: 'gemini',
-                      title: 'Google Gemini Only',
-                      desc: 'Gunakan Google Gemini SDK langsung (membutuhkan kuota API key).'
+                      id: 'gemini' as const,
+                      title: 'Gemini sebagai Lead',
+                      desc: 'Jadikan Gemini model utama; Unlid menjadi fallback kedua. FreeLLMAPI tetap hanya sub-agent.'
                     }
                   ].map((modeOption) => (
                     <button
                       key={modeOption.id}
-                      onClick={() => saveProviderConfig({ mode: modeOption.id as any })}
+                      onClick={() => saveProviderConfig({ mode: modeOption.id })}
                       className={`p-4 rounded-xl text-left border transition-all ${
                         providerConfig.mode === modeOption.id
                           ? 'bg-cyan-500/15 border-cyan-500/60 shadow-lg shadow-cyan-500/10'
@@ -1770,7 +2148,7 @@ export default function App() {
                     </span>
                   </div>
                   <p className="text-xs text-slate-400">
-                    Otomatis mengklasifikasikan prompt (coding, reasoning, system_ops, creative), memecah instruksi multi-langkah, dan memilih agen + top model terbaik.
+                    Klasifikasikan tugas dan pecah prompt majemuk menjadi subtask yang dapat didelegasikan.
                   </p>
                 </div>
                 <button
@@ -1782,6 +2160,29 @@ export default function App() {
                   }`}
                 >
                   {providerConfig.autoRouting ? 'AUTO MODE: ON' : 'AUTO MODE: OFF'}
+                </button>
+              </div>
+              <div className="p-4 rounded-xl bg-slate-950/80 border border-slate-800 flex flex-col md:flex-row md:items-center justify-between gap-4">
+                <div className="space-y-1">
+                  <div className="flex items-center gap-2">
+                    <span className="text-sm font-bold text-white">FreeLLMAPI Sub-Agent</span>
+                    <span className={`text-[10px] font-mono px-2 py-0.5 rounded ${providerConfig.freeLlmSubAgentsEnabled ? 'bg-emerald-500/20 text-emerald-300' : 'bg-slate-800 text-slate-400'}`}>
+                      {providerConfig.freeLlmSubAgentsEnabled ? 'ENABLED' : 'DISABLED'}
+                    </span>
+                  </div>
+                  <p className="text-xs text-slate-400">
+                    Jalankan subtask melalui FreeLLMAPI; provider lead tetap menyatukan dan memberi jawaban akhir.
+                  </p>
+                </div>
+                <button
+                  onClick={() => saveProviderConfig({ freeLlmSubAgentsEnabled: !providerConfig.freeLlmSubAgentsEnabled })}
+                  className={`px-4 py-2 rounded-xl text-xs font-mono font-semibold transition-colors shrink-0 ${
+                    providerConfig.freeLlmSubAgentsEnabled
+                      ? 'bg-emerald-500 text-slate-950 hover:bg-emerald-400'
+                      : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
+                  }`}
+                >
+                  {providerConfig.freeLlmSubAgentsEnabled ? 'SUB-AGENT: ON' : 'SUB-AGENT: OFF'}
                 </button>
               </div>
 
@@ -1799,8 +2200,37 @@ export default function App() {
                           </span>
                         </div>
                         <div className="text-xs font-semibold text-white">{spec.label}</div>
-                        <div className="text-[10px] font-mono text-slate-400 truncate">Gemini: {spec.gemini}</div>
-                        <div className="text-[10px] font-mono text-emerald-400/90 truncate">FreeLLM: {spec.freellmapi}</div>
+                        <div className="text-[10px] font-mono text-slate-400 truncate">Gemini fallback model: {spec.gemini}</div>
+                        <label className="block text-[10px] font-mono text-emerald-400/90">
+                          FreeLLMAPI Sub-agent model
+                          <input
+                            type="text"
+                            value={providerConfig.topModels[category]?.freellmapi || spec.freellmapi}
+                            onChange={(event) => setProviderConfig((previous) => ({
+                              ...previous,
+                              topModels: {
+                                ...previous.topModels,
+                                [category]: {
+                                  ...previous.topModels[category],
+                                  ...spec,
+                                  freellmapi: event.target.value
+                                }
+                              }
+                            }))}
+                            onBlur={(event) => void saveProviderConfig({
+                              topModels: {
+                                ...providerConfig.topModels,
+                                [category]: {
+                                  ...spec,
+                                  ...providerConfig.topModels[category],
+                                  freellmapi: event.target.value
+                                }
+                              }
+                            })}
+                            aria-label={`${category} FreeLLMAPI sub-agent model`}
+                            className="mt-1 w-full bg-slate-950 border border-slate-800 rounded-lg px-2 py-1 text-[10px] font-mono text-emerald-300 focus:outline-none focus:border-emerald-500"
+                          />
+                        </label>
                       </div>
                     ))}
                   </div>
@@ -1840,41 +2270,43 @@ export default function App() {
                     className="w-full bg-slate-950 border border-slate-800 rounded-xl px-4 py-2.5 text-xs font-mono text-white focus:outline-none focus:border-cyan-500"
                   />
                   <p className="text-[10px] text-slate-500 mt-1">
-                    Unified Key di server (.env): <span className={hasFreeLlmApiKey ? 'text-emerald-400' : 'text-amber-400'}>{hasFreeLlmApiKey ? 'TERPASANG (freellmapi-...)' : 'Opsional / belum diset di .env'}</span>
+                    API key sub-agent: <span className={hasFreeLlmApiKey ? 'text-emerald-400' : 'text-amber-400'}>{hasFreeLlmApiKey ? 'TERPASANG' : 'BELUM DIATUR'}</span>
                   </p>
                 </div>
 
                 <div>
                   <div className="flex items-center justify-between mb-1.5">
                     <label className="block text-xs font-mono text-slate-400">
-                      Default FreeLLMAPI Model
+                      Unlid Primary Endpoint & Model
                     </label>
-                    <div className="flex items-center gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() => saveProviderConfig({ defaultModel: 'auto' })}
-                        className="text-[10px] font-mono px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-emerald-300"
-                      >
-                        auto
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => saveProviderConfig({ defaultModel: 'fusion' })}
-                        className="text-[10px] font-mono px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-amber-300"
-                      >
-                        fusion
-                      </button>
-                    </div>
                   </div>
                   <input
                     type="text"
-                    value={providerConfig.defaultModel}
-                    onChange={(e) => setProviderConfig(prev => ({ ...prev, defaultModel: e.target.value }))}
-                    onBlur={(e) => saveProviderConfig({ defaultModel: e.target.value })}
-                    placeholder="auto"
+                    value={providerConfig.unlidBaseUrl}
+                    onChange={(event) => setProviderConfig((previous) => ({ ...previous, unlidBaseUrl: event.target.value }))}
+                    onBlur={(event) => void saveProviderConfig({ unlidBaseUrl: event.target.value })}
+                    placeholder="https://api.unlid.ai/v1"
                     className="w-full bg-slate-950 border border-slate-800 rounded-xl px-4 py-2.5 text-xs font-mono text-white focus:outline-none focus:border-cyan-500"
                   />
-                  <p className="text-[10px] text-slate-500 mt-1">Gunakan virtual model <code>auto</code> (smart chain) atau <code>fusion</code> (multi-model synthesis)</p>
+                  <div className="flex items-center gap-2 mt-2">
+                    <input
+                      type="text"
+                      value={providerConfig.unlidModel}
+                      onChange={(event) => setProviderConfig((previous) => ({ ...previous, unlidModel: event.target.value }))}
+                      onBlur={(event) => void saveProviderConfig({ unlidModel: event.target.value })}
+                      placeholder="glm-5.3-flash-uncensored"
+                      aria-label="Unlid primary model ID"
+                      className="flex-1 min-w-0 bg-slate-950 border border-slate-800 rounded-xl px-4 py-2.5 text-xs font-mono text-white focus:outline-none focus:border-cyan-500"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => void saveProviderConfig({ unlidModel: 'glm-5.3-flash-uncensored' })}
+                      className="text-[10px] font-mono px-2 py-2 rounded bg-slate-800 hover:bg-slate-700 text-amber-300"
+                    >
+                      GLM 5.3 Flash
+                    </button>
+                  </div>
+                  <p className="text-[10px] text-slate-500 mt-1">Gunakan ID model persis seperti yang tampil pada katalog Unlid.</p>
                 </div>
               </div>
 

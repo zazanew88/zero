@@ -1,6 +1,7 @@
 import { execFileSync } from 'child_process';
 import crypto from 'crypto';
 import fs from 'fs';
+import os from 'os';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { build } from 'esbuild';
@@ -32,10 +33,23 @@ for (const item of ['dist', 'public', 'scripts', 'package.json']) {
     force: true
   });
 }
+if (process.platform === 'win32') {
+  const localDotnet = path.join(os.homedir(), '.dotnet', 'dotnet.exe');
+  const dotnetExecutable = process.env.DOTNET_EXE ||
+    (process.env.DOTNET_ROOT ? path.join(process.env.DOTNET_ROOT, 'dotnet.exe') : null) ||
+    (fs.existsSync(localDotnet) ? localDotnet : 'dotnet');
+  execFileSync(dotnetExecutable, [
+    'publish',
+    path.join(rootDir, 'voice', 'ZeroVoice.csproj'),
+    '--configuration', 'Release',
+    '--output', path.join(runtimeDir, 'voice'),
+    '--verbosity', 'quiet'
+  ], { cwd: rootDir, stdio: 'inherit' });
+}
 fs.copyFileSync(process.execPath, path.join(runtimeDir, nodeRuntimeName));
 
 const runtimeHash = crypto.createHash('sha256');
-for (const item of ['server.cjs', 'package.json', 'dist', 'public']) {
+for (const item of ['server.cjs', 'package.json', 'dist', 'public', 'scripts', 'voice']) {
   const itemPath = path.join(runtimeDir, item);
   if (!fs.existsSync(itemPath)) continue;
   const paths = [itemPath];

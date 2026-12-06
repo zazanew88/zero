@@ -13,7 +13,8 @@
     "clean": "node scripts/clean.mjs",
     "convert-assets": "node scripts/convert_assets.mjs",
     "tauri": "node ./node_modules/@tauri-apps/cli/tauri.js",
-    "lint": "node ./node_modules/typescript/bin/tsc --noEmit"
+    "lint": "node ./node_modules/typescript/bin/tsc --noEmit",
+    "test": "node --import tsx --test tests/*.test.ts"
   },
   "dependencies": {
     "@google/genai": "^2.4.0",

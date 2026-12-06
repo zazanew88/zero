@@ -133,6 +133,10 @@ interface ChannelsStatusPayload {
   telegram: TelegramSessionView;
   whatsapp: WhatsAppSessionView;
   messages: ChannelMessage[];
+  queue?: {
+    pending: number;
+    failed: number;
+  };
 }
 
 interface MessagingHubProps {
@@ -261,6 +265,7 @@ export const MessagingHub: React.FC<MessagingHubProps> = ({ onJobsUpdated }) => 
   // Feedback & Clipboard State
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [retryingFailedEvents, setRetryingFailedEvents] = useState(false);
 
   const originUrl = typeof window !== 'undefined' ? window.location.origin : 'https://your-domain.example';
 
@@ -590,10 +595,21 @@ export const MessagingHub: React.FC<MessagingHubProps> = ({ onJobsUpdated }) => 
   const handleDeleteSession = async (channel: ChannelKind, sessionId: string, label: string) => {
     setFeedback(null);
     try {
-      const res = await fetch(`/api/channels/sessions/${channel}/${encodeURIComponent(sessionId)}`, {
-        method: 'DELETE'
-      });
-      const data = await res.json();
+      const url = `/api/channels/sessions/${channel}/${encodeURIComponent(sessionId)}`;
+      let res = await fetch(url, { method: 'DELETE' });
+      let data = await res.json();
+      if (res.status === 409 && (data.queuedEvents > 0 || data.failedEvents > 0)) {
+        const discardConfirmed = window.confirm(
+          `Session "${label}" memiliki ${data.queuedEvents} event antrean dan ${data.failedEvents} event gagal. Hapus session sekaligus buang event tersebut?`
+        );
+        if (!discardConfirmed) return;
+        res = await fetch(url, {
+          method: 'DELETE',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ discardQueuedEvents: true })
+        });
+        data = await res.json();
+      }
       if (!res.ok) throw new Error(data.error || 'Gagal menghapus session.');
       applyStatusPayload(data.status, true);
       if (sessionFilter === sessionId) setSessionFilter('all');
@@ -965,6 +981,30 @@ export const MessagingHub: React.FC<MessagingHubProps> = ({ onJobsUpdated }) => 
     }
   };
 
+  const retryFailedEvents = async () => {
+    setRetryingFailedEvents(true);
+    try {
+      const res = await fetch('/api/channels/queue/retry-failed', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({})
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        throw new Error(data.error || `Retry failed with HTTP ${res.status}`);
+      }
+      if (data.status) applyStatusPayload(data.status, false);
+      setFeedback({ type: 'success', text: `${data.retried} event dimasukkan kembali ke antrean.` });
+    } catch (error) {
+      setFeedback({
+        type: 'error',
+        text: error instanceof Error ? error.message : 'Gagal menjalankan ulang event gagal.'
+      });
+    } finally {
+      setRetryingFailedEvents(false);
+    }
+  };
+
   const pollingCount = tgSessions.filter((s) => s.pollingActive).length;
   const configuredTgCount = tgSessions.filter((s) => s.configured).length;
   const configuredWaCount = waSessions.filter((s) => s.configured).length;
@@ -1010,7 +1050,7 @@ export const MessagingHub: React.FC<MessagingHubProps> = ({ onJobsUpdated }) => 
         <div className="space-y-1.5 max-w-xl">
           <div className="flex items-center gap-2 text-xs font-medium text-cyan-400">
             <MessageSquare className="w-4 h-4" />
-            <span>Multi-Session Omnichannel & 24/7 Piggyback</span>
+            <span>Multi-Session Omnichannel</span>
             <span className="text-slate-600" aria-hidden="true">·</span>
             <span className="text-slate-400 font-normal">Telegram, Meta Cloud & Hermes Gateway</span>
           </div>
@@ -1018,7 +1058,7 @@ export const MessagingHub: React.FC<MessagingHubProps> = ({ onJobsUpdated }) => 
             Komunikasi Terpadu Multi-Session
           </h2>
           <p className="text-xs md:text-sm text-slate-400 leading-relaxed">
-            Jalankan banyak bot Telegram paralel, multi-nomor WhatsApp Cloud API, atau bonceng daemon <span className="font-mono text-slate-300">hermes gateway</span> agar ZERO selalu Online & Respon 24/7 tanpa QR ulang.
+            Kelola bot Telegram dan nomor WhatsApp Cloud per session. Hermes Bridge terpisah dan tidak menjamin ZERO tetap aktif 24/7.
           </p>
         </div>
 
@@ -1073,19 +1113,41 @@ export const MessagingHub: React.FC<MessagingHubProps> = ({ onJobsUpdated }) => 
             }`}
           >
             <div className="flex items-center justify-between gap-3">
-              <span className="text-xs font-semibold text-white">Hermes 24/7</span>
+              <span className="text-xs font-semibold text-white">Hermes Bridge</span>
               <span className={`text-[11px] font-mono tabular-nums ${hermesStatusColor}`}>
                 {hermesStatusBadgeText}
               </span>
             </div>
             <div className="text-[11px] font-mono tabular-nums text-slate-400 mt-1 truncate max-w-[190px]">
               {hermesStatus?.localInstall?.hasWhatsAppSession
-                ? 'WA Baileys Terdeteksi · Piggyback'
-                : 'Hook & Plugin ~/.hermes/'}
+                ? 'Direktori WA Hermes terdeteksi'
+                : 'Hook lifecycle & tool delegasi'}
             </div>
           </button>
         </div>
       </section>
+
+      {statusData?.queue && (
+        <section className="rounded-xl bg-slate-900/70 border border-slate-800 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+          <div className="text-xs font-mono text-slate-300">
+            Antrean inbound: <span className="text-cyan-300">{statusData.queue.pending} pending</span>
+            <span className="text-slate-600 px-2">·</span>
+            <span className={statusData.queue.failed > 0 ? 'text-rose-300' : 'text-emerald-300'}>
+              {statusData.queue.failed} dead-letter
+            </span>
+          </div>
+          {statusData.queue.failed > 0 && (
+            <button
+              type="button"
+              onClick={retryFailedEvents}
+              disabled={retryingFailedEvents}
+              className="px-3 py-2 rounded-lg bg-amber-500/10 border border-amber-500/30 text-amber-200 text-xs disabled:opacity-50"
+            >
+              {retryingFailedEvents ? 'Memasukkan ulang...' : `Coba ulang semua (${statusData.queue.failed})`}
+            </button>
+          )}
+        </section>
+      )}
 
       {feedback && (
         <div
@@ -1642,7 +1704,7 @@ export const MessagingHub: React.FC<MessagingHubProps> = ({ onJobsUpdated }) => 
 
                   <div className="space-y-1.5">
                     <div className="flex items-center justify-between">
-                      <label className="text-xs font-medium text-slate-300">Webhook Secret Token (Opsional)</label>
+                      <label className="text-xs font-medium text-slate-300">Webhook Secret Token (Wajib untuk webhook)</label>
                       {activeTgSession.hasWebhookSecret && (
                         <span className="text-[10px] font-mono text-emerald-400">Aktif</span>
                       )}
@@ -1651,9 +1713,12 @@ export const MessagingHub: React.FC<MessagingHubProps> = ({ onJobsUpdated }) => 
                       type="password"
                       value={tgWebhookSecret}
                       onChange={(e) => setTgWebhookSecret(e.target.value)}
-                      placeholder={activeTgSession.hasWebhookSecret ? 'Tersimpan aman di server' : 'Rahasia header webhook (opsional)'}
+                      placeholder={activeTgSession.hasWebhookSecret ? 'Tersimpan di server; isi untuk mengganti' : 'Token rahasia header webhook Telegram'}
                       className="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-xs font-mono text-white placeholder:text-slate-500 focus:outline-none focus:border-sky-500"
                     />
+                    <p className="text-[11px] text-slate-500">
+                      Webhook akan ditolak tanpa secret yang sama dengan token secret pada konfigurasi webhook Telegram. Long polling tidak memerlukan secret ini.
+                    </p>
                   </div>
 
                   <div className="space-y-1.5">
@@ -1823,7 +1888,7 @@ export const MessagingHub: React.FC<MessagingHubProps> = ({ onJobsUpdated }) => 
                   </div>
                   <div className="space-y-1.5">
                     <div className="flex items-center justify-between">
-                      <label className="text-xs font-medium text-slate-300">App Secret (HMAC)</label>
+                      <label className="text-xs font-medium text-slate-300">App Secret (HMAC, wajib untuk webhook)</label>
                       {activeWaSession.hasAppSecret && (
                         <span className="text-[10px] font-mono text-emerald-400">Aktif</span>
                       )}
@@ -1832,9 +1897,12 @@ export const MessagingHub: React.FC<MessagingHubProps> = ({ onJobsUpdated }) => 
                       type="password"
                       value={waAppSecret}
                       onChange={(e) => setWaAppSecret(e.target.value)}
-                      placeholder={activeWaSession.hasAppSecret ? 'Tersimpan' : 'Opsional'}
+                      placeholder={activeWaSession.hasAppSecret ? 'Tersimpan; isi untuk mengganti' : 'App Secret dari Meta Developer'}
                       className="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-xs font-mono text-white placeholder:text-slate-500 focus:outline-none focus:border-emerald-500"
                     />
+                    <p className="text-[11px] text-slate-500">
+                      Request webhook tanpa signature HMAC valid akan ditolak. Pastikan Phone Number ID event cocok dengan session ini.
+                    </p>
                   </div>
                 </div>
 

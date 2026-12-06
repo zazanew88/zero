@@ -3,8 +3,9 @@ import express from 'express';
 import path from 'path';
 import fs from 'fs';
 import crypto from 'crypto';
-import { exec } from 'child_process';
+import { exec, execFileSync } from 'child_process';
 import { promisify } from 'util';
+import { readProtectedFile, writeProtectedFile } from './server/secureStorage';
 import { GoogleGenAI, FunctionDeclaration, Type } from '@google/genai';
 import {
   createStoreManager,
@@ -17,8 +18,23 @@ import {
   ScheduledTask,
   TelegramSessionConfig,
   WhatsAppSessionConfig,
-  ChannelDefaultAgent
+  ChannelDefaultAgent,
+  InboundChannelEvent
 } from './server/store';
+import {
+  findWhatsAppSessionForPhoneNumberId,
+  isValidTelegramWebhookSecret,
+  safeTimingEqual,
+  verifyTelegramWebhookSecret,
+  verifyWhatsAppWebhookSignature
+} from './server/channelSecurity';
+import { selectFailedEventsForRetry } from './server/inboundQueue';
+import {
+  ConversationTurn,
+  sanitizeConversationHistory,
+  withConversationContext
+} from './server/conversationContext';
+import { resolveVoiceCommand } from './shared/voiceCommands';
 import {
   inspectLocalHermesInstall,
   buildHermesPiggybackFiles,
@@ -42,17 +58,32 @@ import {
 const execAsync = promisify(exec);
 const __dirname = path.resolve();
 
+function saveStoreOrThrow(saveStore: () => boolean, context: string): void {
+  if (!saveStore()) {
+    throw new Error(`Gagal menyimpan ${context} ke penyimpanan ZERO.`);
+  }
+}
+
+function saveStoreWithWarning(saveStore: () => boolean, context: string): boolean {
+  if (saveStore()) return true;
+  console.error(`ZERO store persistence failed while saving ${context}.`);
+  return false;
+}
+
 type TaskCategory = 'coding' | 'reasoning' | 'system_ops' | 'creative' | 'general';
 type AgentRole = 'ZERO Core' | 'Hermes Agent' | 'DeepAI Code';
 
 interface ProviderConfig {
-  mode: 'auto' | 'gemini' | 'freellmapi' | 'unlid';
+  mode: 'gemini' | 'unlid';
   autoRouting: boolean;
+  unlidBaseUrl: string;
   freellmApiUrl: string;
-  freellmApiKey: string;
-  defaultModel: string;
+  unlidModel: string;
+  freeLlmSubAgentsEnabled: boolean;
   topModels: Record<TaskCategory, { gemini: string; freellmapi: string; agent: AgentRole; label: string }>;
 }
+
+type ProviderKeyId = 'unlid' | 'gemini' | 'freellmapi';
 
 interface SubTaskResult {
   id: string;
@@ -135,17 +166,24 @@ function normalizeFreeLlmBaseUrl(rawUrl: string): string {
   return trimmed.endsWith('/v1') ? trimmed : `${trimmed}/v1`;
 }
 
+function normalizeUnlidBaseUrl(rawUrl: string): string {
+  const trimmed = (rawUrl || 'https://api.unlid.ai/v1').trim().replace(/\/+$/, '');
+  return trimmed.endsWith('/v1') ? trimmed : `${trimmed}/v1`;
+}
+
 const ALLOWED_ENV_KEYS = new Set([
   'FREELLMAPI_BASE_URL',
   'FREELLMAPI_MODEL',
-  'TELEGRAM_BOT_TOKEN',
   'TELEGRAM_ALLOWED_CHAT_IDS',
-  'WHATSAPP_ACCESS_TOKEN',
-  'WHATSAPP_PHONE_NUMBER_ID',
-  'WHATSAPP_VERIFY_TOKEN',
-  'WHATSAPP_APP_SECRET',
   'WHATSAPP_ALLOWED_NUMBERS'
 ]);
+const LEGACY_CHANNEL_SECRET_ENV_KEYS = [
+  'TELEGRAM_BOT_TOKEN',
+  'TELEGRAM_WEBHOOK_SECRET',
+  'WHATSAPP_ACCESS_TOKEN',
+  'WHATSAPP_VERIFY_TOKEN',
+  'WHATSAPP_APP_SECRET'
+];
 
 function persistEnvVars(updates: Record<string, string>): { saved: boolean; updatedKeys: string[]; error?: string } {
   try {
@@ -160,18 +198,33 @@ function persistEnvVars(updates: Record<string, string>): { saved: boolean; upda
 
     for (const [key, cleanVal] of sanitizedEntries) {
       const formattedLine = `${key}=${cleanVal}`;
-      const idx = lines.findIndex((line) => new RegExp(`^\\s*${key}\\s*=`).test(line));
-      if (idx >= 0) {
-        lines[idx] = formattedLine;
+      const keyPattern = new RegExp(`^\\s*${key}\\s*=`);
+      const matchingIndexes = lines.reduce<number[]>((indexes, line, index) => {
+        if (keyPattern.test(line)) indexes.push(index);
+        return indexes;
+      }, []);
+      if (matchingIndexes.length > 0) {
+        const firstIndex = matchingIndexes[0];
+        lines[firstIndex] = formattedLine;
+        for (const duplicateIndex of matchingIndexes.slice(1).reverse()) {
+          lines.splice(duplicateIndex, 1);
+        }
       } else {
         lines.push(formattedLine);
       }
-      process.env[key] = cleanVal;
       updatedKeys.push(key);
     }
 
     const finalContent = lines.filter((line, i) => !(i === lines.length - 1 && line === '')).join('\n') + '\n';
-    fs.writeFileSync(envPath, finalContent, 'utf8');
+    const tempPath = `${envPath}.tmp.${process.pid}.${Date.now()}`;
+    fs.writeFileSync(tempPath, finalContent, { encoding: 'utf8', mode: 0o600 });
+    try {
+      fs.renameSync(tempPath, envPath);
+    } catch {
+      fs.copyFileSync(tempPath, envPath);
+      fs.unlinkSync(tempPath);
+    }
+    for (const [key, cleanVal] of sanitizedEntries) process.env[key] = cleanVal;
     return { saved: true, updatedKeys };
   } catch (err: any) {
     return { saved: false, updatedKeys: [], error: err.message };
@@ -201,11 +254,12 @@ function readLocalPackageVersion(): string {
 }
 
 let providerConfig: ProviderConfig = {
-  mode: 'auto',
+  mode: 'unlid',
   autoRouting: true,
+  unlidBaseUrl: normalizeUnlidBaseUrl(process.env.UNLID_BASE_URL || 'https://api.unlid.ai/v1'),
   freellmApiUrl: normalizeFreeLlmBaseUrl(process.env.FREELLMAPI_BASE_URL || 'http://localhost:3001/v1'),
-  freellmApiKey: process.env.FREELLMAPI_API_KEY || '',
-  defaultModel: process.env.FREELLMAPI_MODEL || 'auto',
+  unlidModel: process.env.UNLID_MODEL || 'glm-5.3-flash-uncensored',
+  freeLlmSubAgentsEnabled: true,
   topModels: {
     coding: { ...TOP_MODEL_CATALOG.coding },
     reasoning: { ...TOP_MODEL_CATALOG.reasoning },
@@ -216,6 +270,220 @@ let providerConfig: ProviderConfig = {
 };
 
 const jobHistory: AiJob[] = [];
+
+const providerConfigPath = path.join(__dirname, '.zero_data', 'provider_config.json');
+const providerApiKeyPath = path.join(__dirname, '.zero_data', 'provider_api_key.bin');
+const unlidApiKeyPath = path.join(__dirname, '.zero_data', 'unlid_api_key.bin');
+const geminiApiKeyPath = path.join(__dirname, '.zero_data', 'gemini_api_key.bin');
+const coreApiTokenPath = path.join(__dirname, '.zero_data', 'core_api_token');
+const taskCategories: TaskCategory[] = ['coding', 'reasoning', 'system_ops', 'creative', 'general'];
+const providerModes: ProviderConfig['mode'][] = ['gemini', 'unlid'];
+const providerKeys: Record<ProviderKeyId, string> = {
+  unlid: process.env.UNLID_API_KEY || '',
+  gemini: process.env.GEMINI_API_KEY || '',
+  freellmapi: process.env.FREELLMAPI_API_KEY || ''
+};
+let coreApiToken: string | null = null;
+
+function loadOrCreateCoreApiToken(): string {
+  fs.mkdirSync(path.dirname(coreApiTokenPath), { recursive: true });
+  if (fs.existsSync(coreApiTokenPath)) {
+    const token = fs.readFileSync(coreApiTokenPath, 'utf8').trim();
+    if (/^[a-f0-9]{64}$/.test(token)) return token;
+  }
+  const token = crypto.randomBytes(32).toString('hex');
+  const tempPath = `${coreApiTokenPath}.tmp.${process.pid}`;
+  fs.writeFileSync(tempPath, token, { encoding: 'utf8', mode: 0o600, flag: 'wx' });
+  fs.renameSync(tempPath, coreApiTokenPath);
+  return token;
+}
+
+function removeEnvVarsFromFile(keys: string[]) {
+  const envPath = path.join(__dirname, '.env');
+  if (!fs.existsSync(envPath)) return;
+  const patterns = keys.map((key) => new RegExp(`^\\s*${key}\\s*=`));
+  const contents = fs.readFileSync(envPath, 'utf8')
+    .split(/\r?\n/)
+    .filter((line) => !patterns.some((pattern) => pattern.test(line)))
+    .join('\n')
+    .replace(/\n*$/, '\n');
+  const tempPath = `${envPath}.tmp.${process.pid}.${Date.now()}`;
+  fs.writeFileSync(tempPath, contents, { encoding: 'utf8', mode: 0o600 });
+  try {
+    fs.renameSync(tempPath, envPath);
+  } catch {
+    fs.copyFileSync(tempPath, envPath);
+    fs.unlinkSync(tempPath);
+  }
+}
+
+function removeEnvVarFromFile(key: string) {
+  removeEnvVarsFromFile([key]);
+}
+
+function loadProviderConfig() {
+  const protectedApiKey = readProtectedFile(providerApiKeyPath);
+  if (protectedApiKey !== null) {
+    providerKeys.freellmapi = protectedApiKey;
+    if (process.env.FREELLMAPI_API_KEY) removeEnvVarFromFile('FREELLMAPI_API_KEY');
+    delete process.env.FREELLMAPI_API_KEY;
+  } else if (providerKeys.freellmapi) {
+    writeProtectedFile(providerApiKeyPath, providerKeys.freellmapi);
+    providerKeys.freellmapi = readProtectedFile(providerApiKeyPath) || '';
+    removeEnvVarFromFile('FREELLMAPI_API_KEY');
+    delete process.env.FREELLMAPI_API_KEY;
+  }
+  const protectedUnlidKey = readProtectedFile(unlidApiKeyPath);
+  if (protectedUnlidKey !== null) providerKeys.unlid = protectedUnlidKey;
+  else if (providerKeys.unlid) {
+    writeProtectedFile(unlidApiKeyPath, providerKeys.unlid);
+    providerKeys.unlid = readProtectedFile(unlidApiKeyPath) || '';
+    removeEnvVarFromFile('UNLID_API_KEY');
+    delete process.env.UNLID_API_KEY;
+  }
+  const protectedGeminiKey = readProtectedFile(geminiApiKeyPath);
+  if (protectedGeminiKey !== null) providerKeys.gemini = protectedGeminiKey;
+  else if (providerKeys.gemini) {
+    writeProtectedFile(geminiApiKeyPath, providerKeys.gemini);
+    providerKeys.gemini = readProtectedFile(geminiApiKeyPath) || '';
+    removeEnvVarFromFile('GEMINI_API_KEY');
+    delete process.env.GEMINI_API_KEY;
+  }
+  if (!fs.existsSync(providerConfigPath)) return;
+  const parsed = JSON.parse(fs.readFileSync(providerConfigPath, 'utf8'));
+  if (providerModes.includes(parsed.mode)) providerConfig.mode = parsed.mode;
+  else if (parsed.mode === 'gemini') providerConfig.mode = 'gemini';
+  else providerConfig.mode = 'unlid';
+  if (typeof parsed.autoRouting === 'boolean') providerConfig.autoRouting = parsed.autoRouting;
+  if (typeof parsed.unlidBaseUrl === 'string') {
+    providerConfig.unlidBaseUrl = normalizeUnlidBaseUrl(parsed.unlidBaseUrl);
+  } else if (typeof parsed.freellmApiUrl === 'string' && parsed.freellmApiUrl.includes('unlid.ai')) {
+    providerConfig.unlidBaseUrl = normalizeUnlidBaseUrl(parsed.freellmApiUrl);
+  }
+  if (typeof parsed.freellmApiUrl === 'string') {
+    if (!parsed.freellmApiUrl.includes('unlid.ai')) {
+      providerConfig.freellmApiUrl = normalizeFreeLlmBaseUrl(parsed.freellmApiUrl);
+    }
+  }
+  if (typeof parsed.unlidModel === 'string' && parsed.unlidModel.trim()) {
+    providerConfig.unlidModel = parsed.unlidModel.trim().slice(0, 128);
+  } else if (typeof parsed.defaultModel === 'string' && parsed.defaultModel.trim() && parsed.defaultModel !== 'auto' && parsed.defaultModel !== 'fusion') {
+    providerConfig.unlidModel = parsed.defaultModel.trim().slice(0, 128);
+  }
+  if (typeof parsed.freeLlmSubAgentsEnabled === 'boolean') {
+    providerConfig.freeLlmSubAgentsEnabled = parsed.freeLlmSubAgentsEnabled;
+  }
+  if (parsed.topModels && typeof parsed.topModels === 'object') {
+    for (const category of taskCategories) {
+      const saved = parsed.topModels[category];
+      if (!saved || typeof saved !== 'object') continue;
+      const current = providerConfig.topModels[category];
+      providerConfig.topModels[category] = {
+        ...current,
+        ...Object.fromEntries(
+          ['gemini', 'freellmapi', 'agent', 'label', 'rankReason']
+            .filter((key) => typeof saved[key] === 'string')
+            .map((key) => [key, saved[key].slice(0, 300)])
+        )
+      };
+    }
+  }
+}
+
+function persistProviderConfig(config: ProviderConfig) {
+  fs.mkdirSync(path.dirname(providerConfigPath), { recursive: true });
+  const tempPath = `${providerConfigPath}.tmp.${process.pid}.${Date.now()}`;
+  fs.writeFileSync(tempPath, JSON.stringify({
+    mode: config.mode,
+    autoRouting: config.autoRouting,
+    unlidBaseUrl: config.unlidBaseUrl,
+    freellmApiUrl: config.freellmApiUrl,
+    unlidModel: config.unlidModel,
+    freeLlmSubAgentsEnabled: config.freeLlmSubAgentsEnabled,
+    topModels: config.topModels
+  }, null, 2), { encoding: 'utf8', mode: 0o600 });
+  try {
+    fs.renameSync(tempPath, providerConfigPath);
+  } catch (error) {
+    fs.copyFileSync(tempPath, providerConfigPath);
+    fs.unlinkSync(tempPath);
+    if (!fs.existsSync(providerConfigPath)) throw error;
+  }
+}
+
+function createProviderConfigCandidate(input: Record<string, unknown>): ProviderConfig {
+  const candidate: ProviderConfig = {
+    ...providerConfig,
+    topModels: Object.fromEntries(
+      taskCategories.map((category) => [category, { ...providerConfig.topModels[category] }])
+    ) as ProviderConfig['topModels']
+  };
+  if (input.mode !== undefined) {
+    if (typeof input.mode !== 'string' || !providerModes.includes(input.mode as ProviderConfig['mode'])) {
+      throw new Error('Routing mode tidak valid.');
+    }
+    candidate.mode = input.mode as ProviderConfig['mode'];
+  }
+  if (input.autoRouting !== undefined) {
+    if (typeof input.autoRouting !== 'boolean') throw new Error('autoRouting harus boolean.');
+    candidate.autoRouting = input.autoRouting;
+  }
+  if (input.freellmApiUrl !== undefined) {
+    if (typeof input.freellmApiUrl !== 'string' || input.freellmApiUrl.length > 2048) {
+      throw new Error('FreeLLMAPI endpoint URL tidak valid.');
+    }
+    const normalized = normalizeFreeLlmBaseUrl(input.freellmApiUrl);
+    const parsedUrl = new URL(normalized);
+    if (!['http:', 'https:'].includes(parsedUrl.protocol) || parsedUrl.username || parsedUrl.password) {
+      throw new Error('FreeLLMAPI endpoint harus berupa URL HTTP/HTTPS tanpa kredensial tertanam.');
+    }
+    candidate.freellmApiUrl = normalized;
+  }
+  if (input.unlidBaseUrl !== undefined) {
+    if (typeof input.unlidBaseUrl !== 'string' || input.unlidBaseUrl.length > 2048) {
+      throw new Error('Unlid endpoint URL tidak valid.');
+    }
+    const normalized = normalizeUnlidBaseUrl(input.unlidBaseUrl);
+    const parsedUrl = new URL(normalized);
+    if (parsedUrl.protocol !== 'https:' || parsedUrl.username || parsedUrl.password) {
+      throw new Error('Unlid endpoint harus berupa URL HTTPS tanpa kredensial tertanam.');
+    }
+    candidate.unlidBaseUrl = normalized;
+  }
+  if (input.unlidModel !== undefined) {
+    if (typeof input.unlidModel !== 'string' || !input.unlidModel.trim() || input.unlidModel.length > 128) {
+      throw new Error('Model utama Unlid harus berisi 1–128 karakter.');
+    }
+    candidate.unlidModel = input.unlidModel.trim();
+  }
+  if (input.freeLlmSubAgentsEnabled !== undefined) {
+    if (typeof input.freeLlmSubAgentsEnabled !== 'boolean') {
+      throw new Error('freeLlmSubAgentsEnabled harus boolean.');
+    }
+    candidate.freeLlmSubAgentsEnabled = input.freeLlmSubAgentsEnabled;
+  }
+  if (input.topModels !== undefined) {
+    if (!input.topModels || typeof input.topModels !== 'object' || Array.isArray(input.topModels)) {
+      throw new Error('Top model configuration tidak valid.');
+    }
+    for (const [category, value] of Object.entries(input.topModels)) {
+      if (!taskCategories.includes(category as TaskCategory) || !value || typeof value !== 'object' || Array.isArray(value)) {
+        throw new Error(`Top model category tidak valid: ${category}`);
+      }
+      const current = candidate.topModels[category as TaskCategory];
+      for (const key of ['gemini', 'freellmapi', 'agent', 'label', 'rankReason'] as const) {
+        const field = (value as Record<string, unknown>)[key];
+        if (field !== undefined) {
+          if (typeof field !== 'string' || field.length > 300) {
+            throw new Error(`Top model field ${category}.${key} tidak valid.`);
+          }
+          current[key] = field;
+        }
+      }
+    }
+  }
+  return candidate;
+}
 
 function classifyPromptCategory(text: string): TaskCategory {
   const lower = text.toLowerCase();
@@ -247,7 +515,36 @@ function splitMultiStepPrompt(text: string): string[] {
 }
 
 async function startServer() {
+  try {
+    loadProviderConfig();
+  } catch (error) {
+    console.error(`Failed to load provider configuration from ${providerConfigPath}:`, error);
+    throw error;
+  }
+
   const app = express();
+  const voiceWakeEnabledPath = path.join(__dirname, '.zero_data', 'voice_wake_enabled');
+  const voiceModelPath = path.join(__dirname, '.zero_data', 'voice', 'ggml-small.bin');
+  const voiceConversationHistory = new Map<string, ConversationTurn[]>();
+  const voiceEvents: Array<{
+    id: number;
+    type: 'wake' | 'user' | 'assistant' | 'error' | 'status';
+    text: string;
+    createdAt: string;
+  }> = [];
+  let nextVoiceEventId = 1;
+  let voiceListeningActive = false;
+  let voiceListenerStatus = 'Wake engine belum dimulai.';
+  const addVoiceEvent = (
+    type: 'wake' | 'user' | 'assistant' | 'error' | 'status',
+    text: string
+  ) => {
+    voiceEvents.push({ id: nextVoiceEventId++, type, text, createdAt: new Date().toISOString() });
+    if (voiceEvents.length > 100) voiceEvents.splice(0, voiceEvents.length - 100);
+  };
+  const requireCoreToken =
+    process.env.ZERO_DESKTOP === '1' || process.env.ZERO_CORE_TASK_PROCESS === '1';
+  if (requireCoreToken) coreApiToken = loadOrCreateCoreApiToken();
   const desktopOrigins = new Set([
     'tauri://localhost',
     'http://tauri.localhost',
@@ -259,12 +556,20 @@ async function startServer() {
       res.setHeader('Access-Control-Allow-Origin', origin);
       res.setHeader('Vary', 'Origin');
       res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
-      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Zero-Core-Token');
     }
     if (req.method === 'OPTIONS') {
       return res.sendStatus(origin && desktopOrigins.has(origin) ? 204 : 403);
     }
     next();
+  });
+  app.use((req, res, next) => {
+    if (!requireCoreToken || req.path === '/api/health') return next();
+    const providedToken = req.get('X-Zero-Core-Token') || '';
+    if (!coreApiToken || !safeTimingEqual(providedToken, coreApiToken)) {
+      return res.status(401).json({ error: 'ZERO Core authentication required.' });
+    }
+    return next();
   });
   app.use(express.json({
     verify: (req: any, _res, buf) => {
@@ -272,15 +577,24 @@ async function startServer() {
     }
   }));
 
-  // Initialize Gemini AI client server-side
-  const ai = new GoogleGenAI({
-    apiKey: process.env.GEMINI_API_KEY || '',
-    httpOptions: {
-      headers: {
-        'User-Agent': 'aistudio-build',
-      },
-    },
-  });
+  let geminiClientKey = '';
+  let geminiClient: GoogleGenAI | null = null;
+  const getGeminiClient = (): GoogleGenAI => {
+    const apiKey = providerKeys.gemini;
+    if (!apiKey) throw new Error('Gemini API key belum dikonfigurasi.');
+    if (!geminiClient || geminiClientKey !== apiKey) {
+      geminiClient = new GoogleGenAI({
+        apiKey,
+        httpOptions: {
+          headers: {
+            'User-Agent': 'aistudio-build',
+          },
+        },
+      });
+      geminiClientKey = apiKey;
+    }
+    return geminiClient;
+  };
 
   // Persistent store for Long-Term Memory, Proactive Scheduler & Skill Registry
   const { store, saveStore } = createStoreManager(__dirname);
@@ -337,9 +651,9 @@ async function startServer() {
   }
 
   async function computeEmbedding(text: string): Promise<number[] | undefined> {
-    if (!process.env.GEMINI_API_KEY) return undefined;
+    if (!providerKeys.gemini) return undefined;
     try {
-      const result = await ai.models.embedContent({
+      const result = await getGeminiClient().models.embedContent({
         model: 'gemini-embedding-2',
         contents: text.slice(0, 4000)
       });
@@ -368,9 +682,13 @@ async function startServer() {
       (m) => m.content.toLowerCase() === cleanContent.toLowerCase() && m.category === category
     );
     if (existing) {
+      const previousEntry = { ...existing, tags: [...existing.tags] };
       existing.lastAccessedAt = now;
       existing.tags = Array.from(new Set([...existing.tags, ...tags])).slice(0, 8);
-      saveStore();
+      if (!saveStore()) {
+        Object.assign(existing, previousEntry);
+        throw new Error('Gagal memperbarui memori di penyimpanan ZERO.');
+      }
       return existing;
     }
 
@@ -386,11 +704,16 @@ async function startServer() {
       lastAccessedAt: now
     };
 
+    const evicted = store.memories.length >= 500 ? store.memories[store.memories.length - 1] : null;
     store.memories.unshift(entry);
-    if (store.memories.length > 500) {
+    if (evicted) {
       store.memories.pop();
     }
-    saveStore();
+    if (!saveStore()) {
+      store.memories.shift();
+      if (evicted) store.memories.push(evicted);
+      throw new Error('Gagal menyimpan memori baru di penyimpanan ZERO.');
+    }
     return entry;
   }
 
@@ -401,16 +724,25 @@ async function startServer() {
     const ranked = rankMemories(store.memories, query, queryEmbedding, limit);
     if (ranked.length > 0) {
       const now = new Date().toISOString();
+      const previousAccessTimes = new Map<string, string>();
       for (const hit of ranked) {
         const original = store.memories.find((m) => m.id === hit.id);
-        if (original) original.lastAccessedAt = now;
+        if (original) {
+          previousAccessTimes.set(original.id, original.lastAccessedAt);
+          original.lastAccessedAt = now;
+        }
       }
-      saveStore();
+      if (!saveStore()) {
+        for (const [id, lastAccessedAt] of previousAccessTimes) {
+          const original = store.memories.find((memory) => memory.id === id);
+          if (original) original.lastAccessedAt = lastAccessedAt;
+        }
+      }
     }
     return ranked;
   }
 
-  // Probe active FreeLLMAPI endpoints (Self-hosted :3001/v1 and Windows Desktop App :31415/v1)
+  // Probe only FreeLLMAPI endpoints; Unlid is configured independently as the primary model provider.
   async function detectFreeLlmEndpoint(): Promise<{ detectedUrl: string | null; models: string[]; source: string }> {
     const candidates = Array.from(new Set([
       normalizeFreeLlmBaseUrl(providerConfig.freellmApiUrl),
@@ -421,8 +753,8 @@ async function startServer() {
     for (const baseUrl of candidates) {
       try {
         const headers: Record<string, string> = {};
-        if (providerConfig.freellmApiKey) {
-          headers['Authorization'] = `Bearer ${providerConfig.freellmApiKey}`;
+        if (providerKeys.freellmapi) {
+          headers['Authorization'] = `Bearer ${providerKeys.freellmapi}`;
         }
         const res = await fetch(`${baseUrl}/models`, {
           headers,
@@ -452,15 +784,15 @@ async function startServer() {
   // Call FreeLLMAPI / OpenAI-compatible endpoint with automatic model fallback to virtual "auto"
   async function callFreeLlmApi(
     messages: Array<any>,
-    model = providerConfig.defaultModel
+    model = providerConfig.topModels.general.freellmapi
   ): Promise<string> {
     const baseUrl = normalizeFreeLlmBaseUrl(providerConfig.freellmApiUrl);
     const url = `${baseUrl}/chat/completions`;
     const headers: Record<string, string> = {
       'Content-Type': 'application/json'
     };
-    if (providerConfig.freellmApiKey) {
-      headers['Authorization'] = `Bearer ${providerConfig.freellmApiKey}`;
+    if (providerKeys.freellmapi) {
+      headers['Authorization'] = `Bearer ${providerKeys.freellmapi}`;
     }
 
     const sendChat = async (targetModel: string) => {
@@ -989,7 +1321,7 @@ async function startServer() {
       const { tools, toolConfig } = buildToolsConfig(allowBuiltIn);
       let response: any;
       try {
-        response = await ai.models.generateContent({
+        response = await getGeminiClient().models.generateContent({
           model: geminiModel,
           contents,
           config: {
@@ -1002,7 +1334,7 @@ async function startServer() {
         if (allowBuiltIn && turn === 1 && (useGoogleSearch || useUrlContext)) {
           allowBuiltIn = false;
           const fallbackCfg = buildToolsConfig(false);
-          response = await ai.models.generateContent({
+          response = await getGeminiClient().models.generateContent({
             model: geminiModel,
             contents,
             config: {
@@ -1076,7 +1408,7 @@ async function startServer() {
     }
 
     // Final synthesis turn without tools if maxSteps reached
-    const finalResp = await ai.models.generateContent({
+    const finalResp = await getGeminiClient().models.generateContent({
       model: geminiModel,
       contents,
       config: { systemInstruction: systemPrompt }
@@ -1089,19 +1421,23 @@ async function startServer() {
     };
   }
 
-  async function callFreeLlmWithTools(
+  async function callOpenAiCompatibleWithTools(
     systemPrompt: string,
     userMessage: string,
     model: string,
     sourceChannel: MemorySourceChannel,
-    imagePart?: { mimeType: string; data: string }
+    provider: 'unlid' | 'freellmapi',
+    imagePart?: { mimeType: string; data: string },
+    enableTools = true,
+    maxTokens = 2048
   ): Promise<{ text: string; steps: AgentStepTrace[]; modelUsed: string }> {
-    const baseUrl = normalizeFreeLlmBaseUrl(providerConfig.freellmApiUrl);
+    const baseUrl = provider === 'unlid'
+      ? normalizeUnlidBaseUrl(providerConfig.unlidBaseUrl)
+      : normalizeFreeLlmBaseUrl(providerConfig.freellmApiUrl);
+    const apiKey = providerKeys[provider];
     const url = `${baseUrl}/chat/completions`;
     const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-    if (providerConfig.freellmApiKey) {
-      headers['Authorization'] = `Bearer ${providerConfig.freellmApiKey}`;
-    }
+    if (apiKey) headers['Authorization'] = `Bearer ${apiKey}`;
 
     const activeTools = getActiveToolSpecs().map((s) => s.openAiSchema);
     const userContent: any = imagePart
@@ -1117,14 +1453,17 @@ async function startServer() {
     ];
 
     const steps: AgentStepTrace[] = [];
-    let currentModel = model || providerConfig.defaultModel || 'auto';
-    let includeTools = activeTools.length > 0 && !imagePart;
+    let currentModel = model || (provider === 'unlid'
+      ? providerConfig.unlidModel
+      : providerConfig.topModels.general.freellmapi);
+    let includeTools = enableTools && activeTools.length > 0 && !imagePart;
 
     for (let turn = 1; turn <= 6; turn++) {
       const payload: any = {
         model: currentModel,
         messages,
-        temperature: 0.6
+        temperature: 0.6,
+        max_tokens: maxTokens
       };
       if (includeTools && activeTools.length > 0) {
         payload.tools = activeTools;
@@ -1137,7 +1476,8 @@ async function startServer() {
         signal: AbortSignal.timeout(25000)
       });
 
-      if (!res.ok && (res.status === 400 || res.status === 404) && currentModel !== 'auto') {
+      if (provider === 'freellmapi' && !res.ok &&
+          (res.status === 400 || res.status === 404) && currentModel !== 'auto') {
         currentModel = 'auto';
         payload.model = 'auto';
         res = await fetch(url, {
@@ -1161,7 +1501,7 @@ async function startServer() {
 
       if (!res.ok) {
         const err = await res.text();
-        throw new Error(`FreeLLMAPI HTTP ${res.status}: ${err}`);
+        throw new Error(`${provider === 'unlid' ? 'Unlid.ai' : 'FreeLLMAPI'} HTTP ${res.status}: ${err}`);
       }
 
       const data = await res.json();
@@ -1216,10 +1556,10 @@ async function startServer() {
     systemPrompt: string,
     userMessage: string,
     geminiModel = 'gemini-4-hydrogen',
-    freeModel = providerConfig.defaultModel,
     options: {
       sourceChannel?: MemorySourceChannel;
       imagePart?: { mimeType: string; data: string };
+      conversationHistory?: ConversationTurn[];
       enableWebGrounding?: boolean;
     } = {}
   ): Promise<{
@@ -1230,83 +1570,71 @@ async function startServer() {
     groundingUrls: Array<{ uri: string; title: string }>;
   }> {
     const sourceChannel = options.sourceChannel || 'desktop';
+    const providers: Array<'unlid' | 'gemini'> = providerConfig.mode === 'unlid'
+      ? ['unlid', 'gemini']
+      : ['gemini', 'unlid'];
+    const failures: string[] = [];
 
-    // If Unlid.ai master mode is selected, try Unlid first, with automatic fallback to Gemini/FreeLLMAPI on rate limit or credit exhaustion
-    if (providerConfig.mode === 'unlid' || providerConfig.freellmApiUrl.includes('unlid.ai')) {
-      try {
-        const res = await callFreeLlmWithTools(
-          systemPrompt,
-          userMessage,
-          providerConfig.defaultModel || 'glm-5.3-flash-uncensored',
-          sourceChannel,
-          options.imagePart
-        );
-        if (res.text) {
+    for (const provider of providers) {
+      if (provider === 'unlid') {
+        if (!providerKeys.unlid) {
+          failures.push('Unlid API key belum diatur');
+          continue;
+        }
+        try {
+          const result = await callOpenAiCompatibleWithTools(
+            systemPrompt,
+            userMessage,
+            providerConfig.unlidModel,
+            sourceChannel,
+            'unlid',
+            options.imagePart
+          );
+          if (!result.text) throw new Error('Unlid mengembalikan jawaban kosong.');
           return {
-            text: res.text,
-            provider: 'Unlid.ai Master Uncensored',
-            modelUsed: res.modelUsed,
-            steps: res.steps,
+            text: result.text,
+            provider: 'Unlid.ai (Primary)',
+            modelUsed: result.modelUsed,
+            steps: result.steps,
             groundingUrls: []
           };
+        } catch (error) {
+          const detail = error instanceof Error ? error.message : String(error);
+          failures.push(`Unlid.ai: ${detail}`);
+          console.warn('[ZERO Provider] Unlid gagal; mencoba provider utama berikutnya:', detail);
         }
-      } catch (unlidErr: any) {
-        console.warn('[Unlid Master] Gagal atau kredit habis, beralih ke failover Google Gemini/FreeLLMAPI:', unlidErr.message);
+        continue;
       }
-    }
 
-    if (providerConfig.mode === 'freellmapi') {
-      const res = await callFreeLlmWithTools(systemPrompt, userMessage, freeModel, sourceChannel, options.imagePart);
-      return {
-        text: res.text,
-        provider: 'FreeLLMAPI (Multi-Provider Router)',
-        modelUsed: res.modelUsed,
-        steps: res.steps,
-        groundingUrls: []
-      };
-    }
-
-    if (process.env.GEMINI_API_KEY) {
+      if (!providerKeys.gemini) {
+        failures.push('Gemini API key belum diatur');
+        continue;
+      }
       try {
-        const res = await runGeminiWithTools(systemPrompt, userMessage, geminiModel, {
+        const result = await runGeminiWithTools(systemPrompt, userMessage, geminiModel, {
           sourceChannel,
           imagePart: options.imagePart,
           enableWebGrounding: options.enableWebGrounding ?? true
         });
-        if (res.text) {
-          return {
-            text: res.text,
-            provider: 'Google Gemini',
-            modelUsed: geminiModel,
-            steps: res.steps,
-            groundingUrls: res.groundingUrls
-          };
-        }
-      } catch (err: any) {
-        if (providerConfig.mode === 'gemini') {
-          throw new Error(`Google Gemini error: ${err.message}`);
-        }
-        console.warn('Gemini request rate-limited or failed, falling back to FreeLLMAPI:', err.message);
+        if (!result.text) throw new Error('Gemini mengembalikan jawaban kosong.');
+        return {
+          text: result.text,
+          provider: 'Google Gemini (Fallback)',
+          modelUsed: geminiModel,
+          steps: result.steps,
+          groundingUrls: result.groundingUrls
+        };
+      } catch (error) {
+        const detail = error instanceof Error ? error.message : String(error);
+        failures.push(`Google Gemini: ${detail}`);
+        console.warn('[ZERO Provider] Gemini gagal:', detail);
       }
-    } else if (providerConfig.mode === 'gemini') {
-      throw new Error('Mode Google Gemini Only aktif, tetapi GEMINI_API_KEY belum diatur.');
     }
 
-    try {
-      const res = await callFreeLlmWithTools(systemPrompt, userMessage, freeModel, sourceChannel, options.imagePart);
-      return {
-        text: res.text,
-        provider: 'FreeLLMAPI (Unlimited Failover)',
-        modelUsed: res.modelUsed,
-        steps: res.steps,
-        groundingUrls: []
-      };
-    } catch (freeErr: any) {
-      if (!process.env.GEMINI_API_KEY) {
-        throw new Error(`GEMINI_API_KEY belum diatur dan FreeLLMAPI di ${providerConfig.freellmApiUrl} tidak merespons (${freeErr.message}). Jalankan FreeLLMAPI router atau pilih API key di Settings.`);
-      }
-      throw new Error(`AI Request gagal: ${freeErr.message}`);
-    }
+    throw new Error(
+      `Provider utama dan fallback tidak tersedia (${failures.join('; ')}). ` +
+      'FreeLLMAPI hanya digunakan sebagai sub-agent dan tidak mengambil alih peran model utama.'
+    );
   }
 
   function buildAgentInstruction(
@@ -1337,7 +1665,7 @@ async function startServer() {
         return `You are DeepAI Code Assistant inside ZERO OS, specialized in pristine production-grade source code, debugging, and refactoring (${category}).${autonomyDirective}${memoryBlock}`;
       }
       if (agent === 'Hermes Agent') {
-        return `You are Hermes Agent (Nous Hermes 3 architecture) inside ZERO OS, specialized in autonomous multi-step reasoning, architectural decomposition, and engineering decisions (${category}).${autonomyDirective}${memoryBlock}`;
+        return `You are Hermes Agent ZERO, specialized in autonomous multi-step reasoning, architectural decomposition, and engineering decisions (${category}). You use the AI provider configured by ZERO OS.${autonomyDirective}${memoryBlock}`;
       }
       return `You are ZERO, an elite autonomous personal AI laptop & desktop companion with floating avatar integration, two-way voice, multimodal vision, cross-channel memory, and system tools (${category}).${autonomyDirective}${memoryBlock}`;
     }
@@ -1349,6 +1677,7 @@ async function startServer() {
     options: {
       sourceChannel?: MemorySourceChannel;
       imagePart?: { mimeType: string; data: string };
+      conversationHistory?: ConversationTurn[];
     } = {}
   ): Promise<{
     text: string;
@@ -1363,6 +1692,10 @@ async function startServer() {
       providerConfig.autoRouting && !forcedAgent && !options.imagePart
         ? splitMultiStepPrompt(message)
         : [message];
+    const useFreeLlmSubAgents = rawSubtasks.length > 1 &&
+      providerConfig.freeLlmSubAgentsEnabled &&
+      Boolean(providerKeys.freellmapi) &&
+      !options.imagePart;
     const primaryCategory = classifyPromptCategory(message);
     const primarySpec = providerConfig.topModels[primaryCategory];
     const primaryAgent: AgentRole = forcedAgent || primarySpec.agent;
@@ -1372,7 +1705,7 @@ async function startServer() {
       prompt: message,
       primaryCategory,
       assignedAgent: primaryAgent,
-      selectedModel: providerConfig.mode === 'freellmapi' ? primarySpec.freellmapi : primarySpec.gemini,
+      selectedModel: providerConfig.mode === 'unlid' ? providerConfig.unlidModel : primarySpec.gemini,
       provider: 'Pending',
       sourceChannel,
       status: 'classifying',
@@ -1384,7 +1717,9 @@ async function startServer() {
           id: `${jobId}-S${idx + 1}`,
           category: subCategory,
           agent: subAgent,
-          model: providerConfig.mode === 'freellmapi' ? spec.freellmapi : spec.gemini,
+          model: useFreeLlmSubAgents
+            ? spec.freellmapi
+            : providerConfig.mode === 'unlid' ? providerConfig.unlidModel : spec.gemini,
           prompt: subPrompt,
           status: 'pending'
         };
@@ -1401,6 +1736,7 @@ async function startServer() {
       job.status = 'executing';
       const relevantMemories = await retrieveMemoryContext(message, 5);
       const outputs: string[] = [];
+      const delegatedResults: string[] = [];
       const allSteps: AgentStepTrace[] = [];
       const groundingMap = new Map<string, string>();
       let lastProvider = 'Google Gemini';
@@ -1411,36 +1747,96 @@ async function startServer() {
         const spec = providerConfig.topModels[subtask.category];
         const sysInstruction = buildAgentInstruction(subtask.agent, subtask.category, relevantMemories);
         try {
-          const result = await executeAiWithFailover(
-            sysInstruction,
-            subtask.prompt,
-            spec.gemini,
-            spec.freellmapi,
-            {
-              sourceChannel,
-              imagePart: options.imagePart,
-              enableWebGrounding: true
+          let result: Awaited<ReturnType<typeof executeAiWithFailover>>;
+          if (useFreeLlmSubAgents) {
+            try {
+              const subAgentResult = await callOpenAiCompatibleWithTools(
+                `${sysInstruction}\n\nYou are a subordinate research/execution sub-agent. Complete only the assigned subtask and return concise, verifiable findings for the lead model. Do not claim to be the lead assistant.`,
+                withConversationContext(subtask.prompt, options.conversationHistory),
+                spec.freellmapi,
+                sourceChannel,
+                'freellmapi',
+                undefined,
+                false
+              );
+              result = {
+                ...subAgentResult,
+                provider: 'FreeLLMAPI Sub-agent',
+                groundingUrls: []
+              };
+            } catch (error) {
+              const detail = error instanceof Error ? error.message : String(error);
+              console.warn(`[ZERO Provider] FreeLLMAPI sub-agent failed for ${subtask.id}; falling back to the lead provider:`, detail);
+              result = await executeAiWithFailover(
+                sysInstruction,
+                withConversationContext(subtask.prompt, options.conversationHistory),
+                spec.gemini,
+                {
+                  sourceChannel,
+                  imagePart: options.imagePart,
+                  enableWebGrounding: true
+                }
+              );
+              result.provider = `${result.provider} (sub-agent fallback)`;
             }
-          );
+          } else {
+            result = await executeAiWithFailover(
+              sysInstruction,
+              withConversationContext(subtask.prompt, options.conversationHistory),
+              spec.gemini,
+              {
+                sourceChannel,
+                imagePart: options.imagePart,
+                enableWebGrounding: true
+              }
+            );
+          }
           subtask.status = 'completed';
           subtask.provider = result.provider;
           subtask.model = result.modelUsed;
-          lastProvider = result.provider;
-          lastModel = result.modelUsed;
-          for (const st of result.steps) {
-            allSteps.push({ ...st, step: allSteps.length + 1 });
-          }
-          for (const g of result.groundingUrls) {
-            groundingMap.set(g.uri, g.title);
+          if (useFreeLlmSubAgents) {
+            delegatedResults.push(`Subtask ${subtask.id} (${subtask.category}, ${result.modelUsed}):\n${result.text}`);
+          } else {
+            lastProvider = result.provider;
+            lastModel = result.modelUsed;
+            for (const st of result.steps) {
+              allSteps.push({ ...st, step: allSteps.length + 1 });
+            }
+            for (const g of result.groundingUrls) {
+              groundingMap.set(g.uri, g.title);
+            }
           }
           outputs.push(
-            job.subtasks.length > 1
+            job.subtasks.length > 1 && !useFreeLlmSubAgents
               ? `### [${subtask.agent} • ${subtask.category.toUpperCase()} • ${result.modelUsed}]\n${result.text}`
               : result.text
           );
         } catch (subErr: any) {
           subtask.status = 'failed';
           throw subErr;
+        }
+      }
+
+      if (useFreeLlmSubAgents) {
+        const delegatedContext = [
+          `Original user request:\n${message}`,
+          'The following findings came from subordinate FreeLLMAPI agents. Review them, resolve inconsistencies, and produce one coherent final answer for the user.',
+          delegatedResults.join('\n\n')
+        ].join('\n\n');
+        const leaderResult = await executeAiWithFailover(
+          buildAgentInstruction(primaryAgent, primaryCategory, relevantMemories),
+          withConversationContext(delegatedContext, options.conversationHistory),
+          primarySpec.gemini,
+          { sourceChannel, enableWebGrounding: true }
+        );
+        outputs.splice(0, outputs.length, leaderResult.text);
+        lastProvider = `${leaderResult.provider} (lead; FreeLLMAPI sub-agents)`;
+        lastModel = leaderResult.modelUsed;
+        for (const step of leaderResult.steps) {
+          allSteps.push({ ...step, step: allSteps.length + 1 });
+        }
+        for (const grounding of leaderResult.groundingUrls) {
+          groundingMap.set(grounding.uri, grounding.title);
         }
       }
 
@@ -1473,11 +1869,16 @@ async function startServer() {
   // 1. ZERO Core Assistant Chat with Auto-Agent Routing, ReAct Tools & Memory
   app.post('/api/gemini/chat', async (req, res) => {
     try {
-      const { message, autoRoute = true, sourceChannel = 'desktop' } = req.body;
-      if (!message) return res.status(400).json({ error: 'Message is required' });
+      const { message, autoRoute = true, sourceChannel = 'desktop', history } = req.body;
+      if (typeof message !== 'string' || !message.trim()) {
+        return res.status(400).json({ error: 'Message is required' });
+      }
 
       const forcedAgent = autoRoute && providerConfig.autoRouting ? undefined : 'ZERO Core';
-      const result = await runOrchestratedJob(message, forcedAgent, { sourceChannel });
+      const result = await runOrchestratedJob(message.trim(), forcedAgent, {
+        sourceChannel,
+        conversationHistory: sanitizeConversationHistory(history)
+      });
       res.json({
         text: result.text,
         provider: result.provider,
@@ -1532,8 +1933,10 @@ async function startServer() {
     return {
       mode: providerConfig.mode,
       autoRouting: providerConfig.autoRouting,
+      unlidBaseUrl: providerConfig.unlidBaseUrl,
       freellmApiUrl: providerConfig.freellmApiUrl,
-      defaultModel: providerConfig.defaultModel,
+      unlidModel: providerConfig.unlidModel,
+      freeLlmSubAgentsEnabled: providerConfig.freeLlmSubAgentsEnabled,
       topModels: providerConfig.topModels
     };
   }
@@ -1542,64 +1945,104 @@ async function startServer() {
     res.json({
       config: getSanitizedProviderConfig(),
       topModelCatalog: TOP_MODEL_CATALOG,
-      hasGeminiKey: Boolean(process.env.GEMINI_API_KEY),
-      hasFreeLlmApiKey: Boolean(providerConfig.freellmApiKey && providerConfig.freellmApiKey !== 'freellmapi-your-unified-key'),
-      availableProviders: [
-        'Google Gemini (Native SDK)',
-        'Unlid.ai Master Uncensored (https://api.unlid.ai/v1)',
-        'FreeLLMAPI Server / Docker (http://localhost:3001/v1)',
-        'FreeLLMAPI Windows Desktop App (http://127.0.0.1:31415/v1)',
-        'Virtual Smart Models: auto & fusion (87 Providers, 1,313 Endpoints)'
-      ]
+      hasUnlidKey: Boolean(providerKeys.unlid),
+      hasGeminiKey: Boolean(providerKeys.gemini),
+      hasFreeLlmApiKey: Boolean(providerKeys.freellmapi && providerKeys.freellmapi !== 'freellmapi-your-unified-key')
+    });
+  });
+
+  app.post('/api/ai/providers/key', (req, res) => {
+    const clear = req.body?.clear === true;
+    const provider: ProviderKeyId = req.body?.provider === 'unlid' ||
+      req.body?.provider === 'gemini' ||
+      req.body?.provider === 'freellmapi'
+      ? req.body.provider
+      : 'freellmapi';
+    const apiKey = typeof req.body?.apiKey === 'string' ? req.body.apiKey.trim() : '';
+    if (!clear && (!apiKey || apiKey.length > 512 || /[\r\n]/.test(apiKey))) {
+      return res.status(400).json({ success: false, error: 'API key harus berisi 1–512 karakter tanpa baris baru.' });
+    }
+
+    const keyPaths: Record<ProviderKeyId, string> = {
+      unlid: unlidApiKeyPath,
+      gemini: geminiApiKeyPath,
+      freellmapi: providerApiKeyPath
+    };
+    const envKeys: Record<ProviderKeyId, string> = {
+      unlid: 'UNLID_API_KEY',
+      gemini: 'GEMINI_API_KEY',
+      freellmapi: 'FREELLMAPI_API_KEY'
+    };
+    const previousApiKey = providerKeys[provider];
+    try {
+      writeProtectedFile(keyPaths[provider], clear ? '' : apiKey);
+      removeEnvVarFromFile(envKeys[provider]);
+    } catch (error) {
+      try {
+        writeProtectedFile(keyPaths[provider], previousApiKey);
+      } catch (rollbackError) {
+        console.error(`Failed to restore the previous protected ${provider} API key:`, rollbackError);
+      }
+      return res.status(500).json({
+        success: false,
+        error: error instanceof Error ? error.message : 'Gagal menyimpan API key terenkripsi.'
+      });
+    }
+
+    providerKeys[provider] = clear ? '' : apiKey;
+    delete process.env[envKeys[provider]];
+    return res.json({
+      success: true,
+      provider,
+      configured: Boolean(providerKeys[provider]),
+      configPath: keyPaths[provider]
     });
   });
 
   app.post('/api/ai/providers', (req, res) => {
     try {
-      const { mode, autoRouting, freellmApiUrl, defaultModel, topModels } = req.body;
-      if (mode) providerConfig.mode = mode;
-      if (typeof autoRouting === 'boolean') providerConfig.autoRouting = autoRouting;
-      if (freellmApiUrl) providerConfig.freellmApiUrl = normalizeFreeLlmBaseUrl(freellmApiUrl);
-      if (defaultModel) providerConfig.defaultModel = defaultModel;
-      if (topModels) providerConfig.topModels = { ...providerConfig.topModels, ...topModels };
-
-      const envUpdates: Record<string, string> = {};
-      if (freellmApiUrl) envUpdates.FREELLMAPI_BASE_URL = providerConfig.freellmApiUrl;
-      if (defaultModel) envUpdates.FREELLMAPI_MODEL = providerConfig.defaultModel;
-      const envResult = Object.keys(envUpdates).length > 0 ? persistEnvVars(envUpdates) : { saved: false, updatedKeys: [] };
+      if (!req.body || typeof req.body !== 'object' || Array.isArray(req.body)) {
+        return res.status(400).json({ success: false, error: 'Body konfigurasi harus berupa object.' });
+      }
+      const candidate = createProviderConfigCandidate(req.body);
+      persistProviderConfig(candidate);
+      providerConfig.mode = candidate.mode;
+      providerConfig.autoRouting = candidate.autoRouting;
+      providerConfig.unlidBaseUrl = candidate.unlidBaseUrl;
+      providerConfig.freellmApiUrl = candidate.freellmApiUrl;
+      providerConfig.unlidModel = candidate.unlidModel;
+      providerConfig.freeLlmSubAgentsEnabled = candidate.freeLlmSubAgentsEnabled;
+      providerConfig.topModels = candidate.topModels;
 
       res.json({
         success: true,
         config: getSanitizedProviderConfig(),
-        envSaved: envResult.saved,
-        updatedEnvKeys: envResult.updatedKeys
+        configSaved: true,
+        configPath: providerConfigPath
       });
     } catch (error: any) {
-      res.status(500).json({ error: error.message });
+      res.status(400).json({ success: false, error: error.message });
     }
   });
 
   app.get('/api/ai/providers/detect', async (req, res) => {
     try {
       const detection = await detectFreeLlmEndpoint();
-      let envResult: { saved: boolean; updatedKeys: string[]; error?: string } = { saved: false, updatedKeys: [] };
+      let configSaved = false;
 
       if (detection.detectedUrl) {
-        providerConfig.freellmApiUrl = detection.detectedUrl;
-        const targetModel = providerConfig.defaultModel || 'auto';
-        envResult = persistEnvVars({
-          FREELLMAPI_BASE_URL: detection.detectedUrl,
-          FREELLMAPI_MODEL: targetModel
-        });
+        const candidate = createProviderConfigCandidate({ freellmApiUrl: detection.detectedUrl });
+        persistProviderConfig(candidate);
+        providerConfig.freellmApiUrl = candidate.freellmApiUrl;
+        configSaved = true;
       }
 
       res.json({
         ...detection,
         activeUrl: providerConfig.freellmApiUrl,
-        hasFreeLlmApiKey: Boolean(providerConfig.freellmApiKey),
-        envSaved: envResult.saved,
-        updatedEnvKeys: envResult.updatedKeys,
-        envPath: envResult.saved ? '.env' : null
+        hasFreeLlmApiKey: Boolean(providerKeys.freellmapi),
+        configSaved,
+        configPath: configSaved ? providerConfigPath : null
       });
     } catch (error: any) {
       res.status(500).json({ error: error.message });
@@ -1608,43 +2051,81 @@ async function startServer() {
 
   app.get('/api/ai/providers/test', async (req, res) => {
     const results: any = {
+      unlid: { status: 'untested', endpoint: providerConfig.unlidBaseUrl, model: providerConfig.unlidModel },
       gemini: { status: 'untested' },
-      freellmapi: { status: 'untested' }
+      freellmapi: { status: 'untested', endpoint: providerConfig.freellmApiUrl }
     };
 
-    // Test Gemini
-    if (process.env.GEMINI_API_KEY) {
+    if (providerKeys.unlid) {
       try {
-        const chat = ai.chats.create({ model: 'gemini-4-hydrogen' });
-        const resp = await chat.sendMessage({ message: 'Ping' });
-        results.gemini = { status: 'online', sample: resp.text?.slice(0, 50) };
-      } catch (err: any) {
-        results.gemini = { status: 'error', message: err.message };
+        const reply = await callOpenAiCompatibleWithTools(
+          'Reply concisely to connection checks.',
+          'Reply with: Unlid connected.',
+          providerConfig.unlidModel,
+          'desktop',
+          'unlid',
+          undefined,
+          false
+        );
+        results.unlid = {
+          status: 'online',
+          endpoint: providerConfig.unlidBaseUrl,
+          model: reply.modelUsed,
+          sample: reply.text.slice(0, 50)
+        };
+      } catch (error) {
+        results.unlid = {
+          status: 'error',
+          endpoint: providerConfig.unlidBaseUrl,
+          model: providerConfig.unlidModel,
+          message: error instanceof Error ? error.message : String(error)
+        };
       }
     } else {
-      results.gemini = { status: 'missing_key' };
+      results.unlid.status = 'missing_key';
     }
 
-    // Auto-probe FreeLLMAPI or test configured endpoint
-    try {
-      const detection = await detectFreeLlmEndpoint();
-      if (detection.detectedUrl) {
-        providerConfig.freellmApiUrl = detection.detectedUrl;
+    if (providerKeys.gemini) {
+      try {
+        const response = await getGeminiClient().models.generateContent({
+          model: 'gemini-4-hydrogen',
+          contents: 'Reply with: Gemini connected.',
+          config: { maxOutputTokens: 16 }
+        });
+        results.gemini = { status: 'online', sample: response.text?.slice(0, 50) };
+      } catch (error) {
+        results.gemini = {
+          status: 'error',
+          message: error instanceof Error ? error.message : String(error)
+        };
       }
-      const reply = await callFreeLlmApi([{ role: 'user', content: 'Ping' }], providerConfig.defaultModel || 'auto');
-      results.freellmapi = {
-        status: 'online',
-        endpoint: providerConfig.freellmApiUrl,
-        source: detection.source,
-        sample: reply.slice(0, 50)
-      };
-    } catch (err: any) {
-      results.freellmapi = {
-        status: 'offline',
-        endpoint: providerConfig.freellmApiUrl,
-        message: err.message
-      };
-    }
+    } else results.gemini.status = 'missing_key';
+
+    if (providerKeys.freellmapi) {
+      try {
+        const reply = await callOpenAiCompatibleWithTools(
+          'Reply concisely to connection checks.',
+          'Reply with: FreeLLMAPI connected.',
+          providerConfig.topModels.general.freellmapi,
+          'desktop',
+          'freellmapi',
+          undefined,
+          false
+        );
+        results.freellmapi = {
+          status: 'online',
+          endpoint: providerConfig.freellmApiUrl,
+          model: reply.modelUsed,
+          sample: reply.text.slice(0, 50)
+        };
+      } catch (error) {
+        results.freellmapi = {
+          status: 'offline',
+          endpoint: providerConfig.freellmApiUrl,
+          message: error instanceof Error ? error.message : String(error)
+        };
+      }
+    } else results.freellmapi.status = 'missing_key';
 
     res.json(results);
   });
@@ -1968,9 +2449,52 @@ async function startServer() {
     );
     channelsInitialized = true;
   }
-  if (channelsInitialized) {
-    saveStore();
+
+  const primaryTelegramSession = store.channels.telegram[0];
+  if (primaryTelegramSession) {
+    if (!primaryTelegramSession.botToken && process.env.TELEGRAM_BOT_TOKEN) {
+      primaryTelegramSession.botToken = process.env.TELEGRAM_BOT_TOKEN;
+      channelsInitialized = true;
+    }
+    if (!primaryTelegramSession.webhookSecret && process.env.TELEGRAM_WEBHOOK_SECRET) {
+      primaryTelegramSession.webhookSecret = process.env.TELEGRAM_WEBHOOK_SECRET;
+      channelsInitialized = true;
+    }
+    if (!primaryTelegramSession.allowedChatIds && process.env.TELEGRAM_ALLOWED_CHAT_IDS) {
+      primaryTelegramSession.allowedChatIds = process.env.TELEGRAM_ALLOWED_CHAT_IDS;
+      channelsInitialized = true;
+    }
   }
+  const primaryWhatsAppSession = store.channels.whatsapp[0];
+  if (primaryWhatsAppSession) {
+    if (!primaryWhatsAppSession.accessToken && process.env.WHATSAPP_ACCESS_TOKEN) {
+      primaryWhatsAppSession.accessToken = process.env.WHATSAPP_ACCESS_TOKEN;
+      channelsInitialized = true;
+    }
+    if (!primaryWhatsAppSession.verifyToken && process.env.WHATSAPP_VERIFY_TOKEN) {
+      primaryWhatsAppSession.verifyToken = process.env.WHATSAPP_VERIFY_TOKEN;
+      channelsInitialized = true;
+    }
+    if (!primaryWhatsAppSession.appSecret && process.env.WHATSAPP_APP_SECRET) {
+      primaryWhatsAppSession.appSecret = process.env.WHATSAPP_APP_SECRET;
+      channelsInitialized = true;
+    }
+    if (!primaryWhatsAppSession.phoneNumberId && process.env.WHATSAPP_PHONE_NUMBER_ID) {
+      primaryWhatsAppSession.phoneNumberId = process.env.WHATSAPP_PHONE_NUMBER_ID;
+      channelsInitialized = true;
+    }
+    if (!primaryWhatsAppSession.allowedNumbers && process.env.WHATSAPP_ALLOWED_NUMBERS) {
+      primaryWhatsAppSession.allowedNumbers = process.env.WHATSAPP_ALLOWED_NUMBERS;
+      channelsInitialized = true;
+    }
+  }
+  if (channelsInitialized) {
+    if (!saveStore()) {
+      throw new Error('Failed to persist initial Telegram/WhatsApp channel sessions.');
+    }
+  }
+  removeEnvVarsFromFile(LEGACY_CHANNEL_SECRET_ENV_KEYS);
+  for (const key of LEGACY_CHANNEL_SECRET_ENV_KEYS) delete process.env[key];
 
   const channelMessages: ChannelMessageRecord[] = [];
   const telegramPollingRuntimes = new Map<string, { abort: AbortController | null; running: boolean }>();
@@ -1979,12 +2503,6 @@ async function startServer() {
     if (!secret) return '';
     if (secret.length <= 4) return '••••';
     return `••••${secret.slice(-4)}`;
-  }
-
-  function safeTimingEqual(a: string, b: string): boolean {
-    const aBuf = Buffer.from(a);
-    const bBuf = Buffer.from(b);
-    return aBuf.length === bBuf.length && crypto.timingSafeEqual(aBuf, bBuf);
   }
 
   function recordChannelMessage(msg: ChannelMessageRecord) {
@@ -2068,7 +2586,7 @@ async function startServer() {
 
     session.lastSyncAt = new Date().toISOString();
     session.lastError = null;
-    saveStore();
+    saveStoreWithWarning(saveStore, `Telegram send status for ${session.id}`);
     return { messageId: lastMessageId };
   }
 
@@ -2114,7 +2632,7 @@ async function startServer() {
 
     session.lastSyncAt = new Date().toISOString();
     session.lastError = null;
-    saveStore();
+    saveStoreWithWarning(saveStore, `WhatsApp send status for ${session.id}`);
     return { messageId: data?.messages?.[0]?.id };
   }
 
@@ -2223,7 +2741,7 @@ async function startServer() {
       });
     } catch (sendErr: any) {
       session.lastError = sendErr.message;
-      saveStore();
+      saveStoreWithWarning(saveStore, `channel send error status for ${session.id}`);
     }
   }
 
@@ -2358,7 +2876,7 @@ async function startServer() {
       });
     } catch (sendErr: any) {
       session.lastError = sendErr.message;
-      saveStore();
+      saveStoreWithWarning(saveStore, `inbound reply error status for ${session.id}`);
       recordChannelMessage({
         id: `MSG-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
         channel,
@@ -2376,7 +2894,138 @@ async function startServer() {
     }
   }
 
-  function stopTelegramPolling(sessionId: string) {
+  const inboundDrainRuntimes = new Map<string, Promise<void>>();
+  const MAX_INBOUND_ATTEMPTS = 8;
+  const MAX_PROCESSED_INBOUND_IDS = 5000;
+
+  function getInboundWorkerKey(channel: InboundChannelEvent['channel'], sessionId: string): string {
+    return `${channel}:${sessionId}`;
+  }
+
+  function enqueueInboundEvents(events: InboundChannelEvent[]): boolean {
+    const knownIds = new Set([
+      ...store.processedInboundIds,
+      ...store.inboundQueue.map((event) => event.id),
+      ...store.failedInboundEvents.map((event) => event.id)
+    ]);
+    const newEvents = events.filter((event) => {
+      if (knownIds.has(event.id)) return false;
+      knownIds.add(event.id);
+      return true;
+    });
+    if (newEvents.length === 0) return true;
+    if (store.inboundQueue.length + newEvents.length > 10_000) {
+      console.error('Inbound queue capacity reached; rejecting new provider events.');
+      return false;
+    }
+
+    store.inboundQueue.push(...newEvents);
+    if (!saveStore()) {
+      store.inboundQueue.splice(store.inboundQueue.length - newEvents.length, newEvents.length);
+      return false;
+    }
+
+    for (const event of newEvents) {
+      scheduleInboundDrain(event.channel, event.sessionId);
+    }
+    return true;
+  }
+
+  function scheduleInboundDrain(channel: InboundChannelEvent['channel'], sessionId: string) {
+    const workerKey = getInboundWorkerKey(channel, sessionId);
+    if (inboundDrainRuntimes.has(workerKey)) return;
+
+    const worker = drainInboundQueue(channel, sessionId)
+      .catch((error: unknown) => {
+        console.error(`Inbound queue worker failed for ${workerKey}:`, error);
+      })
+      .finally(() => {
+        inboundDrainRuntimes.delete(workerKey);
+        if (store.inboundQueue.some((event) => event.channel === channel && event.sessionId === sessionId)) {
+          setTimeout(() => scheduleInboundDrain(channel, sessionId), 1000);
+        }
+      });
+    inboundDrainRuntimes.set(workerKey, worker);
+  }
+
+  async function drainInboundQueue(channel: InboundChannelEvent['channel'], sessionId: string) {
+    while (true) {
+      const event = store.inboundQueue.find((item) => item.channel === channel && item.sessionId === sessionId);
+      if (!event) return;
+
+      const session = channel === 'telegram'
+        ? store.channels.telegram.find((item) => item.id === sessionId)
+        : store.channels.whatsapp.find((item) => item.id === sessionId);
+
+      try {
+        if (!session) throw new Error(`Session ${channel}/${sessionId} tidak ditemukan.`);
+        if (channel === 'telegram' && Array.isArray(event.payload.photo) && event.payload.photo.length > 0) {
+          await processTelegramPhotoMessage(session as TelegramSessionConfig, event.payload, event.peerId, event.peerName);
+        } else if (typeof event.payload.text === 'string') {
+          await handleInboundChannelText(channel, session, event.peerId, event.peerName, event.payload.text);
+        } else {
+          throw new Error(`Payload inbound ${event.id} tidak didukung.`);
+        }
+
+        const index = store.inboundQueue.indexOf(event);
+        if (index >= 0) store.inboundQueue.splice(index, 1);
+        store.processedInboundIds.push(event.id);
+        if (store.processedInboundIds.length > MAX_PROCESSED_INBOUND_IDS) {
+          store.processedInboundIds.splice(0, store.processedInboundIds.length - MAX_PROCESSED_INBOUND_IDS);
+        }
+        if (!saveStore()) {
+          store.processedInboundIds = store.processedInboundIds.filter((id) => id !== event.id);
+          store.inboundQueue.splice(Math.max(0, index), 0, event);
+          await new Promise((resolve) => setTimeout(resolve, 2000));
+          return;
+        }
+      } catch (error) {
+        const previousAttempts = event.attempts;
+        const previousError = event.lastError;
+        const previousSessionError = session?.lastError ?? null;
+        event.attempts += 1;
+        event.lastError = error instanceof Error ? error.message : String(error);
+        if (session) {
+          session.lastError = event.lastError;
+        }
+
+        if (event.attempts >= MAX_INBOUND_ATTEMPTS) {
+          const index = store.inboundQueue.indexOf(event);
+          if (index >= 0) store.inboundQueue.splice(index, 1);
+          store.failedInboundEvents.push(event);
+          if (store.failedInboundEvents.length > 500) store.failedInboundEvents.shift();
+          store.processedInboundIds.push(event.id);
+          if (store.processedInboundIds.length > MAX_PROCESSED_INBOUND_IDS) {
+            store.processedInboundIds.splice(0, store.processedInboundIds.length - MAX_PROCESSED_INBOUND_IDS);
+          }
+          if (!saveStore()) {
+            store.failedInboundEvents = store.failedInboundEvents.filter((item) => item.id !== event.id);
+            store.processedInboundIds = store.processedInboundIds.filter((id) => id !== event.id);
+            store.inboundQueue.splice(Math.max(0, index), 0, event);
+            event.attempts = previousAttempts;
+            event.lastError = previousError;
+            if (session) session.lastError = previousSessionError;
+            await new Promise((resolve) => setTimeout(resolve, 2000));
+            return;
+          }
+          console.error(`Inbound event ${event.id} moved to dead-letter queue: ${event.lastError}`);
+          continue;
+        }
+
+        if (!saveStore()) {
+          event.attempts = previousAttempts;
+          event.lastError = previousError;
+          if (session) session.lastError = previousSessionError;
+          await new Promise((resolve) => setTimeout(resolve, 2000));
+          return;
+        }
+        const delay = Math.min(60_000, 1000 * (2 ** (event.attempts - 1)));
+        await new Promise((resolve) => setTimeout(resolve, delay));
+      }
+    }
+  }
+
+  function stopTelegramPolling(sessionId: string): boolean {
     const runtime = telegramPollingRuntimes.get(sessionId);
     if (runtime) {
       runtime.running = false;
@@ -2389,21 +3038,51 @@ async function startServer() {
     const session = store.channels.telegram.find((s) => s.id === sessionId);
     if (session && session.pollingActive) {
       session.pollingActive = false;
-      saveStore();
+      return saveStoreWithWarning(saveStore, `Telegram polling stop state for ${sessionId}`);
+    }
+    return true;
+  }
+
+  async function assertTelegramWebhookDisabled(session: TelegramSessionConfig) {
+    const response = await fetch(`https://api.telegram.org/bot${session.botToken}/getWebhookInfo`, {
+      signal: AbortSignal.timeout(8000)
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok || !data.ok) {
+      throw new Error(data.description || `Telegram getWebhookInfo HTTP ${response.status}`);
+    }
+    if (typeof data.result?.url === 'string' && data.result.url) {
+      throw new Error('Telegram webhook is active for this bot. Disable it before starting long polling.');
     }
   }
 
-  async function startTelegramPolling(sessionId: string) {
+  function startTelegramPolling(sessionId: string): boolean {
     const existingRuntime = telegramPollingRuntimes.get(sessionId);
     const initialSession = store.channels.telegram.find((s) => s.id === sessionId);
-    if (existingRuntime?.running || !initialSession || !initialSession.botToken) return;
+    if (existingRuntime?.running) return true;
+    if (!initialSession || !initialSession.botToken) return false;
 
     const runtime = { abort: null as AbortController | null, running: true };
     telegramPollingRuntimes.set(sessionId, runtime);
+    const previousPollingActive = initialSession.pollingActive;
+    const previousLastError = initialSession.lastError;
     initialSession.pollingActive = true;
     initialSession.lastError = null;
-    saveStore();
+    if (!saveStore()) {
+      initialSession.pollingActive = previousPollingActive;
+      initialSession.lastError = previousLastError;
+      runtime.running = false;
+      telegramPollingRuntimes.delete(sessionId);
+      return false;
+    }
+    void runTelegramPolling(sessionId, runtime);
+    return true;
+  }
 
+  async function runTelegramPolling(
+    sessionId: string,
+    runtime: { abort: AbortController | null; running: boolean }
+  ) {
     while (runtime.running) {
       const session = store.channels.telegram.find((s) => s.id === sessionId);
       if (!session || !session.botToken) {
@@ -2418,7 +3097,7 @@ async function startServer() {
 
         if (!res.ok || !data.ok) {
           session.lastError = data.description || `Telegram HTTP ${res.status}`;
-          saveStore();
+          saveStoreWithWarning(saveStore, `Telegram polling error status for ${sessionId}`);
           if (res.status === 401 || res.status === 404) {
             stopTelegramPolling(sessionId);
             break;
@@ -2430,41 +3109,50 @@ async function startServer() {
         session.lastSyncAt = new Date().toISOString();
         session.lastError = null;
         const updates = Array.isArray(data.result) ? data.result : [];
-        let offsetAdvanced = false;
+        const inboundEvents: InboundChannelEvent[] = [];
+        let nextOffset = session.pollingOffset;
         for (const update of updates) {
           if (typeof update.update_id === 'number') {
-            const nextOffset = Math.max(session.pollingOffset, update.update_id + 1);
-            if (nextOffset !== session.pollingOffset) {
-              session.pollingOffset = nextOffset;
-              offsetAdvanced = true;
-            }
+            nextOffset = Math.max(nextOffset, update.update_id + 1);
           }
           const msg = update.message;
-          if (msg && msg.chat?.id !== undefined) {
+          if (typeof update.update_id === 'number' && msg && msg.chat?.id !== undefined) {
             const peerId = String(msg.chat.id);
             const peerName =
               [msg.from?.first_name, msg.from?.last_name].filter(Boolean).join(' ') ||
               (msg.from?.username ? `@${msg.from.username}` : `Chat ${peerId}`);
-            if (Array.isArray(msg.photo) && msg.photo.length > 0) {
-              processTelegramPhotoMessage(session, msg, peerId, peerName).catch((err) => {
-                session.lastError = err.message;
-                saveStore();
-              });
-            } else if (typeof msg.text === 'string') {
-              handleInboundChannelText('telegram', session, peerId, peerName, msg.text).catch((err) => {
-                session.lastError = err.message;
-                saveStore();
+            if ((Array.isArray(msg.photo) && msg.photo.length > 0) || typeof msg.text === 'string') {
+              inboundEvents.push({
+                id: `telegram:${session.id}:${update.update_id}`,
+                channel: 'telegram',
+                sessionId: session.id,
+                peerId,
+                peerName,
+                payload: msg,
+                receivedAt: new Date().toISOString(),
+                attempts: 0,
+                lastError: null
               });
             }
           }
         }
-        if (offsetAdvanced) saveStore();
+        if (!enqueueInboundEvents(inboundEvents)) {
+          throw new Error('Gagal menyimpan Telegram updates ke antrean persisten.');
+        }
+        if (nextOffset > session.pollingOffset) {
+          const previousOffset = session.pollingOffset;
+          session.pollingOffset = nextOffset;
+          if (!saveStore()) {
+            session.pollingOffset = previousOffset;
+            throw new Error('Gagal menyimpan Telegram polling offset.');
+          }
+        }
       } catch (err: any) {
         if (err?.name === 'AbortError') break;
         const s = store.channels.telegram.find((item) => item.id === sessionId);
         if (s) {
           s.lastError = err?.message || 'Koneksi polling Telegram terputus.';
-          saveStore();
+          saveStoreWithWarning(saveStore, `Telegram polling failure status for ${sessionId}`);
         }
         await new Promise((r) => setTimeout(r, 4000));
       }
@@ -2475,7 +3163,7 @@ async function startServer() {
     const finalSession = store.channels.telegram.find((s) => s.id === sessionId);
     if (finalSession) {
       finalSession.pollingActive = false;
-      saveStore();
+      saveStoreWithWarning(saveStore, `Telegram polling stop status for ${sessionId}`);
     }
   }
 
@@ -2573,12 +3261,59 @@ async function startServer() {
       },
       telegram: tgSessions[0] || fallbackTg,
       whatsapp: waSessions[0] || fallbackWa,
-      messages: channelMessages
+      messages: channelMessages,
+      queue: {
+        pending: store.inboundQueue.length,
+        failed: store.failedInboundEvents.length
+      }
     };
   }
 
   app.get('/api/channels/status', (_req, res) => {
     res.json(getSanitizedChannelsStatus());
+  });
+
+  app.post('/api/channels/queue/retry-failed', (req, res) => {
+    const requestedId = typeof req.body?.id === 'string' ? req.body.id : undefined;
+    try {
+      const retries = selectFailedEventsForRetry(
+        store.failedInboundEvents,
+        (channel, sessionId) => channel === 'telegram'
+          ? store.channels.telegram.some((session) => session.id === sessionId)
+          : store.channels.whatsapp.some((session) => session.id === sessionId),
+        requestedId,
+        10_000 - store.inboundQueue.length
+      );
+      if (retries.length === 0) {
+        return res.status(400).json({ success: false, error: 'Tidak ada event gagal untuk dicoba ulang.' });
+      }
+
+      const retryIds = new Set(retries.map((event) => event.id));
+      const previousFailed = [...store.failedInboundEvents];
+      const previousProcessedIds = [...store.processedInboundIds];
+      store.failedInboundEvents = store.failedInboundEvents.filter((event) => !retryIds.has(event.id));
+      store.processedInboundIds = store.processedInboundIds.filter((eventId) => !retryIds.has(eventId));
+      store.inboundQueue.push(...retries);
+
+      if (!saveStore()) {
+        store.failedInboundEvents = previousFailed;
+        store.processedInboundIds = previousProcessedIds;
+        store.inboundQueue.splice(store.inboundQueue.length - retries.length, retries.length);
+        return res.status(500).json({ success: false, error: 'Gagal menyimpan retry event ke antrean.' });
+      }
+
+      for (const event of retries) scheduleInboundDrain(event.channel, event.sessionId);
+      return res.json({
+        success: true,
+        retried: retries.length,
+        status: getSanitizedChannelsStatus()
+      });
+    } catch (error) {
+      return res.status(400).json({
+        success: false,
+        error: error instanceof Error ? error.message : String(error)
+      });
+    }
   });
 
   app.delete('/api/channels/messages', (req, res) => {
@@ -2613,16 +3348,23 @@ async function startServer() {
         if (rawToken && !/^\d{6,}:[A-Za-z0-9_-]{20,}$/.test(rawToken)) {
           return res.status(400).json({ error: 'Format Telegram Bot Token tidak valid (contoh: 123456789:AAH...).' });
         }
+        const webhookSecret = typeof req.body.webhookSecret === 'string' ? req.body.webhookSecret.trim() : '';
+        if (webhookSecret && !isValidTelegramWebhookSecret(webhookSecret)) {
+          return res.status(400).json({ error: 'Telegram webhook secret must be 1–256 characters using letters, numbers, _ or -.' });
+        }
         const session = createTelegramSessionRecord({
           label: cleanLabel,
           botToken: rawToken,
           allowedChatIds: typeof req.body.allowedChatIds === 'string' ? req.body.allowedChatIds.trim() : '',
           autoReply: typeof req.body.autoReply === 'boolean' ? req.body.autoReply : true,
           defaultAgent: req.body.defaultAgent || 'auto',
-          webhookSecret: typeof req.body.webhookSecret === 'string' ? req.body.webhookSecret.trim() : ''
+          webhookSecret
         });
         store.channels.telegram.push(session);
-        saveStore();
+        if (!saveStore()) {
+          store.channels.telegram.pop();
+          return res.status(500).json({ error: 'Session Telegram gagal disimpan ke disk.' });
+        }
         return res.json({
           success: true,
           session: sanitizeTelegramSession(session),
@@ -2645,7 +3387,10 @@ async function startServer() {
         defaultAgent: req.body.defaultAgent || 'auto'
       });
       store.channels.whatsapp.push(session);
-      saveStore();
+      if (!saveStore()) {
+        store.channels.whatsapp.pop();
+        return res.status(500).json({ error: 'Session WhatsApp gagal disimpan ke disk.' });
+      }
       return res.json({
         success: true,
         session: sanitizeWhatsAppSession(session),
@@ -2661,31 +3406,80 @@ async function startServer() {
     if (channel !== 'telegram' && channel !== 'whatsapp') {
       return res.status(400).json({ error: 'Channel tidak valid.' });
     }
+    const sessionExists = channel === 'telegram'
+      ? store.channels.telegram.some((session) => session.id === sessionId)
+      : store.channels.whatsapp.some((session) => session.id === sessionId);
+    if (!sessionExists) {
+      return res.status(404).json({ error: `Session ${channel} tidak ditemukan.` });
+    }
+
+    const pendingEvents = store.inboundQueue.filter(
+      (event) => event.channel === channel && event.sessionId === sessionId
+    );
+    const failedEvents = store.failedInboundEvents.filter(
+      (event) => event.channel === channel && event.sessionId === sessionId
+    );
+    if ((pendingEvents.length || failedEvents.length) && req.body?.discardQueuedEvents !== true) {
+      return res.status(409).json({
+        error: 'Session memiliki event antrean atau dead-letter yang belum diselesaikan.',
+        queuedEvents: pendingEvents.length,
+        failedEvents: failedEvents.length
+      });
+    }
+
+    const previousQueue = [...store.inboundQueue];
+    const previousFailedEvents = [...store.failedInboundEvents];
+    if (pendingEvents.length || failedEvents.length) {
+      store.inboundQueue = store.inboundQueue.filter(
+        (event) => event.channel !== channel || event.sessionId !== sessionId
+      );
+      store.failedInboundEvents = store.failedInboundEvents.filter(
+        (event) => event.channel !== channel || event.sessionId !== sessionId
+      );
+    }
 
     if (channel === 'telegram') {
       const idx = store.channels.telegram.findIndex((s) => s.id === sessionId);
       if (idx === -1) return res.status(404).json({ error: 'Session Telegram tidak ditemukan.' });
+      const [session] = store.channels.telegram.splice(idx, 1);
+      if (!saveStore()) {
+        store.inboundQueue = previousQueue;
+        store.failedInboundEvents = previousFailedEvents;
+        store.channels.telegram.splice(idx, 0, session);
+        return res.status(500).json({ error: 'Session Telegram gagal dihapus dari penyimpanan.' });
+      }
       stopTelegramPolling(sessionId);
-      store.channels.telegram.splice(idx, 1);
-      saveStore();
       return res.json({ success: true, status: getSanitizedChannelsStatus() });
     }
 
     const idx = store.channels.whatsapp.findIndex((s) => s.id === sessionId);
     if (idx === -1) return res.status(404).json({ error: 'Session WhatsApp tidak ditemukan.' });
-    store.channels.whatsapp.splice(idx, 1);
-    saveStore();
+    const [session] = store.channels.whatsapp.splice(idx, 1);
+    if (!saveStore()) {
+      store.inboundQueue = previousQueue;
+      store.failedInboundEvents = previousFailedEvents;
+      store.channels.whatsapp.splice(idx, 0, session);
+      return res.status(500).json({ error: 'Session WhatsApp gagal dihapus dari penyimpanan.' });
+    }
     return res.json({ success: true, status: getSanitizedChannelsStatus() });
   });
 
   app.post('/api/channels/telegram/config', (req, res) => {
     try {
       const { sessionId, label, botToken, allowedChatIds, autoReply, defaultAgent, webhookSecret, clearToken } = req.body;
+      if (typeof botToken === 'string' && botToken.trim() && !/^\d{6,}:[A-Za-z0-9_-]{20,}$/.test(botToken.trim())) {
+        return res.status(400).json({ error: 'Format Telegram Bot Token tidak valid (contoh: 123456789:AAH...).' });
+      }
+      if (typeof webhookSecret === 'string' && webhookSecret.trim() && !isValidTelegramWebhookSecret(webhookSecret.trim())) {
+        return res.status(400).json({ error: 'Telegram webhook secret must be 1–256 characters using letters, numbers, _ or -.' });
+      }
       let session = resolveTelegramSession(typeof sessionId === 'string' ? sessionId : undefined, false);
+      const isNewSession = !session;
       if (!session) {
         session = createTelegramSessionRecord({ id: 'tg-default', label: 'Bot Utama' });
         store.channels.telegram.push(session);
       }
+      const previousSession = { ...session };
 
       const isPrimary = store.channels.telegram[0]?.id === session.id;
       const envUpdates: Record<string, string> = {};
@@ -2705,11 +3499,14 @@ async function startServer() {
           return res.status(400).json({ error: 'Format Telegram Bot Token tidak valid (contoh: 123456789:AAH...).' });
         }
         session.botToken = cleanToken;
-        if (isPrimary) envUpdates.TELEGRAM_BOT_TOKEN = cleanToken;
       }
 
       if (typeof webhookSecret === 'string' && webhookSecret.trim()) {
-        session.webhookSecret = webhookSecret.trim();
+        const cleanWebhookSecret = webhookSecret.trim();
+        if (!isValidTelegramWebhookSecret(cleanWebhookSecret)) {
+          return res.status(400).json({ error: 'Telegram webhook secret must be 1–256 characters using letters, numbers, _ or -.' });
+        }
+        session.webhookSecret = cleanWebhookSecret;
       }
       if (typeof allowedChatIds === 'string') {
         session.allowedChatIds = allowedChatIds.trim();
@@ -2718,7 +3515,15 @@ async function startServer() {
       if (typeof autoReply === 'boolean') session.autoReply = autoReply;
       if (defaultAgent) session.defaultAgent = defaultAgent;
 
-      saveStore();
+      if (!saveStore()) {
+        if (isNewSession) {
+          store.channels.telegram = store.channels.telegram.filter((item) => item !== session);
+        } else {
+          Object.assign(session, previousSession);
+          if (previousSession.pollingActive) void startTelegramPolling(session.id);
+        }
+        return res.status(500).json({ error: 'Konfigurasi Telegram gagal disimpan ke disk.' });
+      }
       if (Object.keys(envUpdates).length > 0) {
         persistEnvVars(envUpdates);
       }
@@ -2739,6 +3544,7 @@ async function startServer() {
     if (!session) {
       return res.status(404).json({ error: 'Session Telegram tidak ditemukan.' });
     }
+    const previousLastError = session.lastError;
     try {
       const token = session.botToken;
       if (!token) {
@@ -2750,15 +3556,21 @@ async function startServer() {
       const data = await apiRes.json().catch(() => ({}));
       if (!apiRes.ok || !data.ok) {
         session.lastError = data.description || `HTTP ${apiRes.status}`;
-        saveStore();
+        if (!saveStore()) {
+          return res.status(500).json({ error: 'Gagal menyimpan status verifikasi Telegram.' });
+        }
         return res.status(400).json({ error: session.lastError });
       }
 
+      const previousSession = { ...session };
       session.botUsername = data.result?.username ? `@${data.result.username}` : '';
       session.botName = data.result?.first_name || session.label;
       session.lastSyncAt = new Date().toISOString();
       session.lastError = null;
-      saveStore();
+      if (!saveStore()) {
+        Object.assign(session, previousSession);
+        return res.status(500).json({ error: 'Gagal menyimpan hasil verifikasi Telegram.' });
+      }
 
       res.json({
         success: true,
@@ -2768,12 +3580,15 @@ async function startServer() {
       });
     } catch (error: any) {
       session.lastError = error.message;
-      saveStore();
+      if (!saveStore()) {
+        session.lastError = previousLastError;
+        return res.status(500).json({ error: 'Gagal menyimpan status error verifikasi Telegram.' });
+      }
       res.status(500).json({ error: error.message });
     }
   });
 
-  app.post('/api/channels/telegram/polling', (req, res) => {
+  app.post('/api/channels/telegram/polling', async (req, res) => {
     const { action, sessionId } = req.body || {};
     const session = resolveTelegramSession(typeof sessionId === 'string' ? sessionId : undefined, false);
     if (!session) {
@@ -2784,7 +3599,18 @@ async function startServer() {
       if (!session.botToken) {
         return res.status(400).json({ error: `Simpan Telegram Bot Token untuk "${session.label}" sebelum mengaktifkan polling.` });
       }
-      startTelegramPolling(session.id);
+      try {
+        await assertTelegramWebhookDisabled(session);
+      } catch (error) {
+        session.lastError = error instanceof Error ? error.message : String(error);
+        if (!saveStore()) {
+          return res.status(500).json({ error: 'Gagal menyimpan status error polling Telegram.' });
+        }
+        return res.status(409).json({ error: session.lastError });
+      }
+      if (!startTelegramPolling(session.id)) {
+        return res.status(500).json({ error: 'Gagal menyimpan status awal polling Telegram.' });
+      }
       return res.json({
         success: true,
         pollingActive: true,
@@ -2793,7 +3619,9 @@ async function startServer() {
       });
     }
 
-    stopTelegramPolling(session.id);
+    if (!stopTelegramPolling(session.id)) {
+      return res.status(500).json({ error: 'Polling dihentikan, tetapi statusnya gagal disimpan.' });
+    }
     return res.json({
       success: true,
       pollingActive: false,
@@ -2847,7 +3675,7 @@ async function startServer() {
       res.json({ success: true, status: getSanitizedChannelsStatus() });
     } catch (error: any) {
       session.lastError = error.message;
-      saveStore();
+      saveStoreWithWarning(saveStore, `Telegram API error status for ${session.id}`);
       res.status(400).json({ error: error.message });
     }
   });
@@ -2859,40 +3687,43 @@ async function startServer() {
     if (targetSessionId) {
       session = store.channels.telegram.find((s) => s.id === targetSessionId) || null;
       if (!session) return res.status(404).json({ error: 'Telegram session not found' });
-      if (session.webhookSecret && !safeTimingEqual(headerSecret, session.webhookSecret)) {
+      if (!session.webhookSecret || !isValidTelegramWebhookSecret(session.webhookSecret)) {
+        return res.status(503).json({ error: 'Telegram webhook authentication is not configured for this session.' });
+      }
+      if (!verifyTelegramWebhookSecret(session.webhookSecret, headerSecret)) {
         return res.status(403).json({ error: 'Invalid Telegram webhook secret' });
       }
     } else {
-      if (headerSecret) {
-        session =
-          store.channels.telegram.find((s) => s.webhookSecret && safeTimingEqual(headerSecret, s.webhookSecret)) ||
-          null;
+      const configuredSessions = store.channels.telegram.filter((item) => Boolean(item.botToken));
+      if (configuredSessions.length === 0) return res.status(404).json({ error: 'No Telegram session configured' });
+      const securedSessions = configuredSessions.filter((item) => isValidTelegramWebhookSecret(item.webhookSecret));
+      if (securedSessions.length === 0) {
+        return res.status(503).json({ error: 'Configure a valid webhook secret before using Telegram webhooks.' });
       }
-      if (!session) {
-        session = resolveTelegramSession(undefined, true);
-        if (!session) return res.status(404).json({ error: 'No Telegram session configured' });
-        if (session.webhookSecret && !safeTimingEqual(headerSecret, session.webhookSecret)) {
-          return res.status(403).json({ error: 'Invalid Telegram webhook secret' });
-        }
-      }
+      session = securedSessions.find((item) => verifyTelegramWebhookSecret(item.webhookSecret, headerSecret)) || null;
+      if (!session) return res.status(403).json({ error: 'Invalid Telegram webhook secret' });
     }
 
     const msg = req.body?.message;
-    if (msg && msg.chat?.id !== undefined) {
+    const updateId = req.body?.update_id;
+    if (typeof updateId === 'number' && msg && msg.chat?.id !== undefined) {
       const peerId = String(msg.chat.id);
       const peerName =
         [msg.from?.first_name, msg.from?.last_name].filter(Boolean).join(' ') ||
         (msg.from?.username ? `@${msg.from.username}` : `Chat ${peerId}`);
-      if (Array.isArray(msg.photo) && msg.photo.length > 0) {
-        processTelegramPhotoMessage(session, msg, peerId, peerName).catch((err) => {
-          session!.lastError = err.message;
-          saveStore();
-        });
-      } else if (typeof msg.text === 'string') {
-        handleInboundChannelText('telegram', session, peerId, peerName, msg.text).catch((err) => {
-          session!.lastError = err.message;
-          saveStore();
-        });
+      if ((Array.isArray(msg.photo) && msg.photo.length > 0) || typeof msg.text === 'string') {
+        const queued = enqueueInboundEvents([{
+          id: `telegram:${session.id}:${updateId}`,
+          channel: 'telegram',
+          sessionId: session.id,
+          peerId,
+          peerName,
+          payload: msg,
+          receivedAt: new Date().toISOString(),
+          attempts: 0,
+          lastError: null
+        }]);
+        if (!queued) return res.status(503).json({ error: 'Could not persist Telegram update for processing.' });
       }
     }
     return res.sendStatus(200);
@@ -2921,11 +3752,16 @@ async function startServer() {
         clearTokens
       } = req.body;
 
+      if (typeof phoneNumberId === 'string' && phoneNumberId.trim() && !/^\d{5,30}$/.test(phoneNumberId.trim())) {
+        return res.status(400).json({ error: 'Format Phone Number ID Meta harus berupa angka.' });
+      }
       let session = resolveWhatsAppSession(typeof sessionId === 'string' ? sessionId : undefined, false);
+      const isNewSession = !session;
       if (!session) {
         session = createWhatsAppSessionRecord({ id: 'wa-default', label: 'WhatsApp Utama' });
         store.channels.whatsapp.push(session);
       }
+      const previousSession = { ...session };
 
       const isPrimary = store.channels.whatsapp[0]?.id === session.id;
       const envUpdates: Record<string, string> = {};
@@ -2943,15 +3779,12 @@ async function startServer() {
       } else {
         if (typeof accessToken === 'string' && accessToken.trim()) {
           session.accessToken = accessToken.trim();
-          if (isPrimary) envUpdates.WHATSAPP_ACCESS_TOKEN = accessToken.trim();
         }
         if (typeof verifyToken === 'string' && verifyToken.trim()) {
           session.verifyToken = verifyToken.trim();
-          if (isPrimary) envUpdates.WHATSAPP_VERIFY_TOKEN = verifyToken.trim();
         }
         if (typeof appSecret === 'string' && appSecret.trim()) {
           session.appSecret = appSecret.trim();
-          if (isPrimary) envUpdates.WHATSAPP_APP_SECRET = appSecret.trim();
         }
       }
 
@@ -2961,7 +3794,6 @@ async function startServer() {
           return res.status(400).json({ error: 'Format Phone Number ID Meta harus berupa angka.' });
         }
         session.phoneNumberId = cleanId;
-        if (isPrimary && cleanId) envUpdates.WHATSAPP_PHONE_NUMBER_ID = cleanId;
       }
 
       if (typeof allowedNumbers === 'string') {
@@ -2971,7 +3803,14 @@ async function startServer() {
       if (typeof autoReply === 'boolean') session.autoReply = autoReply;
       if (defaultAgent) session.defaultAgent = defaultAgent;
 
-      saveStore();
+      if (!saveStore()) {
+        if (isNewSession) {
+          store.channels.whatsapp = store.channels.whatsapp.filter((item) => item !== session);
+        } else {
+          Object.assign(session, previousSession);
+        }
+        return res.status(500).json({ error: 'Konfigurasi WhatsApp gagal disimpan ke disk.' });
+      }
       if (Object.keys(envUpdates).length > 0) {
         persistEnvVars(envUpdates);
       }
@@ -2992,6 +3831,7 @@ async function startServer() {
     if (!session) {
       return res.status(404).json({ error: 'Session WhatsApp tidak ditemukan.' });
     }
+    const previousSession = { ...session };
 
     try {
       const { accessToken, phoneNumberId } = session;
@@ -3012,15 +3852,22 @@ async function startServer() {
       if (!graphRes.ok) {
         const errMsg = data?.error?.message || `Meta Graph API HTTP ${graphRes.status}`;
         session.lastError = errMsg;
-        saveStore();
+        if (!saveStore()) {
+          session.lastError = previousSession.lastError;
+          return res.status(500).json({ error: 'Gagal menyimpan status verifikasi WhatsApp.' });
+        }
         return res.status(400).json({ error: errMsg });
       }
 
+      const previousSessionAfterRequest = { ...session };
       session.displayPhone = data.display_phone_number || '';
       session.verifiedName = data.verified_name || '';
       session.lastSyncAt = new Date().toISOString();
       session.lastError = null;
-      saveStore();
+      if (!saveStore()) {
+        Object.assign(session, previousSessionAfterRequest);
+        return res.status(500).json({ error: 'Gagal menyimpan hasil verifikasi WhatsApp.' });
+      }
 
       res.json({
         success: true,
@@ -3030,7 +3877,10 @@ async function startServer() {
       });
     } catch (error: any) {
       session.lastError = error.message;
-      saveStore();
+      if (!saveStore()) {
+        session.lastError = previousSession.lastError;
+        return res.status(500).json({ error: 'Gagal menyimpan status error verifikasi WhatsApp.' });
+      }
       res.status(500).json({ error: error.message });
     }
   });
@@ -3081,7 +3931,7 @@ async function startServer() {
       res.json({ success: true, status: getSanitizedChannelsStatus() });
     } catch (error: any) {
       session.lastError = error.message;
-      saveStore();
+      saveStoreWithWarning(saveStore, `WhatsApp API error status for ${session.id}`);
       res.status(400).json({ error: error.message });
     }
   });
@@ -3117,26 +3967,12 @@ async function startServer() {
     return handleWhatsAppVerifyRequest(req, res);
   });
 
-  function verifyWhatsAppHmac(rawBody: Buffer, signature: string, appSecret: string): boolean {
-    if (!appSecret) return true;
-    const expected = 'sha256=' + crypto.createHmac('sha256', appSecret).update(rawBody).digest('hex');
-    return safeTimingEqual(signature, expected);
-  }
-
   function handleWhatsAppWebhookPost(req: any, res: express.Response, targetSessionId?: string) {
     const signature = String(req.get('X-Hub-Signature-256') || '');
     const rawBody: Buffer = req.rawBody || Buffer.from(JSON.stringify(req.body || {}));
 
-    if (targetSessionId) {
-      const session = store.channels.whatsapp.find((s) => s.id === targetSessionId);
-      if (!session) return res.status(404).json({ error: 'WhatsApp session not found' });
-      if (!verifyWhatsAppHmac(rawBody, signature, session.appSecret)) {
-        return res.status(403).json({ error: 'Invalid Meta webhook signature' });
-      }
-    }
-
     const entries = Array.isArray(req.body?.entry) ? req.body.entry : [];
-    const pendingDispatches: Array<{ session: WhatsAppSessionConfig; peerId: string; peerName: string; body: string }> = [];
+    const inboundEvents: InboundChannelEvent[] = [];
 
     for (const entry of entries) {
       const changes = Array.isArray(entry.changes) ? entry.changes : [];
@@ -3145,12 +3981,20 @@ async function startServer() {
         const incomingPhoneNumberId = String(value?.metadata?.phone_number_id || '').trim();
         const session = targetSessionId
           ? store.channels.whatsapp.find((s) => s.id === targetSessionId) || null
-          : (incomingPhoneNumberId
-              ? store.channels.whatsapp.find((s) => s.phoneNumberId === incomingPhoneNumberId)
-              : null) || resolveWhatsAppSession(undefined, true);
+          : findWhatsAppSessionForPhoneNumberId(store.channels.whatsapp, incomingPhoneNumberId);
 
-        if (!session) continue;
-        if (!targetSessionId && !verifyWhatsAppHmac(rawBody, signature, session.appSecret)) {
+        if (!session) {
+          return targetSessionId
+            ? res.status(404).json({ error: 'WhatsApp session not found' })
+            : res.status(404).json({ error: 'No WhatsApp session matches this phone_number_id.' });
+        }
+        if (!incomingPhoneNumberId || session.phoneNumberId !== incomingPhoneNumberId) {
+          return res.status(404).json({ error: 'Webhook phone_number_id does not match the selected WhatsApp session.' });
+        }
+        if (!session.appSecret) {
+          return res.status(503).json({ error: 'WhatsApp webhook authentication is not configured for this session.' });
+        }
+        if (!verifyWhatsAppWebhookSignature(rawBody, signature, session.appSecret)) {
           return res.status(403).json({ error: 'Invalid Meta webhook signature' });
         }
 
@@ -3158,20 +4002,30 @@ async function startServer() {
         const messages = Array.isArray(value?.messages) ? value.messages : [];
         for (const msg of messages) {
           if (msg.type === 'text' && msg.text?.body && msg.from) {
+            if (typeof msg.id !== 'string' || !msg.id) {
+              return res.status(400).json({ error: 'WhatsApp message is missing its provider message ID.' });
+            }
             const peerId = String(msg.from);
             const contact = contacts.find((c: any) => c.wa_id === peerId);
             const peerName = contact?.profile?.name || `+${peerId}`;
-            pendingDispatches.push({ session, peerId, peerName, body: String(msg.text.body) });
+            inboundEvents.push({
+              id: `whatsapp:${session.id}:${msg.id}`,
+              channel: 'whatsapp',
+              sessionId: session.id,
+              peerId,
+              peerName,
+              payload: { text: String(msg.text.body) },
+              receivedAt: new Date().toISOString(),
+              attempts: 0,
+              lastError: null
+            });
           }
         }
       }
     }
 
-    for (const item of pendingDispatches) {
-      handleInboundChannelText('whatsapp', item.session, item.peerId, item.peerName, item.body).catch((err) => {
-        item.session.lastError = err.message;
-        saveStore();
-      });
+    if (!enqueueInboundEvents(inboundEvents)) {
+      return res.status(503).json({ error: 'Could not persist WhatsApp events for processing.' });
     }
 
     return res.sendStatus(200);
@@ -3186,9 +4040,19 @@ async function startServer() {
   });
 
   // Auto-resume active Telegram polling sessions concurrently on boot
+  for (const event of store.inboundQueue) {
+    scheduleInboundDrain(event.channel, event.sessionId);
+  }
+
   for (const tgSession of store.channels.telegram) {
     if (tgSession.botToken && tgSession.pollingActive) {
-      startTelegramPolling(tgSession.id);
+      assertTelegramWebhookDisabled(tgSession)
+        .then(() => startTelegramPolling(tgSession.id))
+        .catch((error: unknown) => {
+          tgSession.pollingActive = false;
+          tgSession.lastError = error instanceof Error ? error.message : String(error);
+          saveStoreWithWarning(saveStore, `Telegram polling recovery status for ${tgSession.id}`);
+        });
     }
   }
 
@@ -3198,8 +4062,144 @@ async function startServer() {
       status: 'ok',
       service: 'ZERO OS',
       version: readLocalPackageVersion(),
-      uptimeSeconds: Math.floor(process.uptime())
+      uptimeSeconds: Math.floor(process.uptime()),
+      coreApiAuthEnabled: requireCoreToken
     });
+  });
+
+  app.get('/api/system/core/status', (_req, res) => {
+    let startupTask = {
+      supported: process.platform === 'win32',
+      installed: false,
+      startsAtBoot: false,
+      restartOnFailure: false
+    };
+    if (process.platform === 'win32') {
+      try {
+        const systemRoot = process.env.SystemRoot || 'C:\\Windows';
+        const schtasksPath = path.join(systemRoot, 'System32', 'schtasks.exe');
+        const xml = execFileSync(schtasksPath, ['/Query', '/TN', 'ZERO Core', '/XML'], {
+          encoding: 'utf8',
+          timeout: 3000,
+          windowsHide: true
+        });
+        startupTask = {
+          supported: true,
+          installed: true,
+          startsAtBoot: /<BootTrigger\b/i.test(xml),
+          restartOnFailure: /<RestartOnFailure>/i.test(xml)
+        };
+      } catch {
+        startupTask = { ...startupTask, installed: false };
+      }
+    }
+    res.json({
+      success: true,
+      running: true,
+      uptimeSeconds: Math.floor(process.uptime()),
+      apiAuthEnabled: requireCoreToken,
+      startupTask
+    });
+  });
+
+  app.get('/api/system/voice/status', (_req, res) => {
+    res.json({
+      success: true,
+      wakeWordEnabled: fs.existsSync(voiceWakeEnabledPath),
+      modelReady: fs.existsSync(voiceModelPath),
+      modelPath: voiceModelPath,
+      localProcessing: true,
+      listeningActive: voiceListeningActive,
+      listenerStatus: voiceListenerStatus
+    });
+  });
+
+  app.get('/api/system/voice/events', (req, res) => {
+    const requestedAfter = Number.parseInt(String(req.query.after || '0'), 10);
+    const after = Number.isFinite(requestedAfter) ? Math.max(0, requestedAfter) : 0;
+    res.json({
+      success: true,
+      events: voiceEvents.filter((event) => event.id > after)
+    });
+  });
+
+  app.post('/api/system/voice/wake', (_req, res) => {
+    voiceListeningActive = true;
+    addVoiceEvent('wake', 'ZERO ONLINE. Aku siap mendengarkan.');
+    res.json({ success: true });
+  });
+
+  app.post('/api/system/voice/activate', (_req, res) => {
+    voiceListeningActive = true;
+    addVoiceEvent('wake', 'ZERO ONLINE. Aku siap mendengarkan.');
+    res.json({ success: true });
+  });
+
+  app.post('/api/system/voice/deactivate', (_req, res) => {
+    voiceListeningActive = false;
+    res.json({ success: true });
+  });
+
+  app.post('/api/system/voice/status', (req, res) => {
+    const message = typeof req.body?.message === 'string' ? req.body.message.trim().slice(0, 256) : '';
+    if (!message) return res.status(400).json({ error: 'Status voice listener wajib diisi.' });
+    voiceListenerStatus = message;
+    addVoiceEvent('status', message);
+    res.json({ success: true });
+  });
+
+  app.post('/api/system/voice/chat', async (req, res) => {
+    const message = typeof req.body?.message === 'string' ? req.body.message.trim() : '';
+    const conversationId = typeof req.body?.conversationId === 'string'
+      ? req.body.conversationId.trim().slice(0, 80)
+      : 'default';
+    if (!message) return res.status(400).json({ error: 'Pesan suara kosong.' });
+    if (message.length > 2000) return res.status(400).json({ error: 'Pesan suara melebihi 2000 karakter.' });
+
+    const history = voiceConversationHistory.get(conversationId) || [];
+    addVoiceEvent('user', message);
+    const voiceCommand = resolveVoiceCommand(message);
+    if (voiceCommand) {
+      const nextHistory = sanitizeConversationHistory([
+        ...history,
+        { role: 'user', text: message },
+        { role: 'assistant', text: voiceCommand.reply }
+      ]).slice(-12);
+      voiceConversationHistory.set(conversationId, nextHistory);
+      addVoiceEvent('assistant', voiceCommand.reply);
+      return res.json({
+        success: true,
+        text: voiceCommand.reply,
+        command: voiceCommand.action,
+        local: true
+      });
+    }
+
+    try {
+      const result = await runOrchestratedJob(message, undefined, {
+        sourceChannel: 'voice',
+        conversationHistory: history.slice(-12)
+      });
+      const nextHistory = sanitizeConversationHistory([
+        ...history,
+        { role: 'user', text: message },
+        { role: 'assistant', text: result.text }
+      ]).slice(-12);
+      voiceConversationHistory.set(conversationId, nextHistory);
+      addVoiceEvent('assistant', result.text);
+      res.json({
+        success: true,
+        text: result.text,
+        provider: result.provider,
+        job: result.job,
+        groundingUrls: result.groundingUrls
+      });
+    } catch (error: any) {
+      const detail = error instanceof Error ? error.message : String(error);
+      addVoiceEvent('error', detail);
+      console.error('ZERO voice conversation failed:', error);
+      res.status(500).json({ error: detail || 'ZERO gagal memproses pesan suara.' });
+    }
   });
 
   async function probeHermesDaemon(): Promise<{ online: boolean; detail: string }> {
@@ -3263,6 +4263,8 @@ async function startServer() {
   });
 
   app.post('/api/hermes/bridge/config', async (req, res) => {
+    const previousConfig = { ...store.hermesBridge };
+    let configPersisted = false;
     try {
       const {
         enabled,
@@ -3298,7 +4300,8 @@ async function startServer() {
         store.hermesBridge.defaultAgent = defaultAgent;
       }
 
-      saveStore();
+      saveStoreOrThrow(saveStore, 'konfigurasi Hermes Bridge');
+      configPersisted = true;
 
       // If local hook is already installed, keep its bridge_config.json synced
       if (inspectLocalHermesInstall().hookInstalled) {
@@ -3311,15 +4314,19 @@ async function startServer() {
 
       res.json({ success: true, status: await getSanitizedHermesBridgeStatus(false) });
     } catch (error: any) {
+      if (!configPersisted) Object.assign(store.hermesBridge, previousConfig);
       res.status(400).json({ error: error.message });
     }
   });
 
   app.post('/api/hermes/bridge/rotate-secret', async (_req, res) => {
+    const previousSecret = store.hermesBridge.bridgeSecret;
+    let secretPersisted = false;
     try {
       const newSecret = crypto.randomBytes(24).toString('hex');
       store.hermesBridge.bridgeSecret = newSecret;
-      saveStore();
+      saveStoreOrThrow(saveStore, 'secret Hermes Bridge');
+      secretPersisted = true;
 
       if (inspectLocalHermesInstall().hookInstalled) {
         installHermesPiggybackLocally({
@@ -3335,7 +4342,15 @@ async function startServer() {
         status: await getSanitizedHermesBridgeStatus(true)
       });
     } catch (error: any) {
-      res.status(500).json({ error: error.message });
+      if (!secretPersisted) {
+        store.hermesBridge.bridgeSecret = previousSecret;
+        return res.status(500).json({ error: error.message });
+      }
+      res.status(500).json({
+        success: false,
+        newSecret: store.hermesBridge.bridgeSecret,
+        error: `Secret baru tersimpan, tetapi sinkronisasi hook gagal: ${error.message}`
+      });
     }
   });
 
@@ -3389,7 +4404,7 @@ async function startServer() {
     store.hermesBridge.lastHeartbeatAt = new Date().toISOString();
     store.hermesBridge.lastEventSummary = `${String(event)}: ${String(detail).slice(0, 120)}`;
     store.hermesBridge.lastError = null;
-    saveStore();
+    if (!saveStore()) return res.status(500).json({ error: 'Gagal menyimpan heartbeat Hermes Bridge.' });
     res.json({ success: true });
   });
 
@@ -3404,7 +4419,7 @@ async function startServer() {
 
     store.hermesBridge.lastHeartbeatAt = new Date().toISOString();
     store.hermesBridge.lastEventSummary = `Mirror [${cleanPlatform}] dari ${String(peerId).slice(0, 32)}`;
-    saveStore();
+    if (!saveStore()) return res.status(500).json({ error: 'Gagal menyimpan telemetry Hermes Bridge.' });
 
     if (String(response).trim()) {
       recordChannelMessage({
@@ -3468,7 +4483,9 @@ async function startServer() {
       store.hermesBridge.lastHeartbeatAt = new Date().toISOString();
       store.hermesBridge.lastEventSummary = `Inbound [${cleanPlatform}] selesai via ${result.job.assignedAgent}`;
       store.hermesBridge.lastError = null;
-      saveStore();
+      if (!saveStore()) {
+        return res.status(500).json({ handled: false, error: 'Respons Hermes dibuat, tetapi statusnya gagal disimpan.' });
+      }
 
       recordChannelMessage({
         id: `MSG-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
@@ -3496,7 +4513,9 @@ async function startServer() {
       });
     } catch (error: any) {
       store.hermesBridge.lastError = error.message;
-      saveStore();
+      if (!saveStore()) {
+        console.error('Hermes inbound error status could not be persisted.');
+      }
       res.status(500).json({ handled: false, error: error.message });
     }
   });
@@ -3544,7 +4563,9 @@ async function startServer() {
       if (!apiRes.ok) {
         const msg = data?.error?.message || `Hermes API HTTP ${apiRes.status}`;
         store.hermesBridge.lastError = msg;
-        saveStore();
+        if (!saveStore()) {
+          return res.status(500).json({ error: 'Gagal menyimpan status error Hermes relay.' });
+        }
         return res.status(apiRes.status).json({ error: msg });
       }
 
@@ -3552,11 +4573,15 @@ async function startServer() {
       store.hermesBridge.lastHeartbeatAt = new Date().toISOString();
       store.hermesBridge.lastEventSummary = 'Direct relay ke Hermes API Server berhasil';
       store.hermesBridge.lastError = null;
-      saveStore();
+      if (!saveStore()) {
+        return res.status(500).json({ error: 'Hermes relay berhasil, tetapi statusnya gagal disimpan.' });
+      }
       res.json({ success: true, reply });
     } catch (error: any) {
       store.hermesBridge.lastError = error.message;
-      saveStore();
+      if (!saveStore()) {
+        console.error('Hermes relay error status could not be persisted.');
+      }
       res.status(502).json({ error: error.message || 'Gagal menghubungi Hermes API Server lokal.' });
     }
   });
@@ -3623,7 +4648,9 @@ async function startServer() {
         console.warn('[Hermes Watcher Sync] Gagal memperbarui hermes_watcher.json:', err.message);
       }
 
-      saveStore();
+      if (!saveStore()) {
+        return res.status(500).json({ error: 'Watcher diterima, tetapi status persisten gagal disimpan.' });
+      }
       res.json({ success: true, timestamp: new Date().toISOString() });
     } catch (err: any) {
       res.status(500).json({ error: err.message || 'Gagal menyinkronkan status watcher.' });
@@ -3681,8 +4708,11 @@ async function startServer() {
   app.delete('/api/memory/:id', (req, res) => {
     const idx = store.memories.findIndex((m) => m.id === req.params.id);
     if (idx === -1) return res.status(404).json({ error: 'Memori tidak ditemukan.' });
-    store.memories.splice(idx, 1);
-    saveStore();
+    const [removed] = store.memories.splice(idx, 1);
+    if (!saveStore()) {
+      store.memories.splice(idx, 0, removed);
+      return res.status(500).json({ error: 'Gagal menghapus memori dari penyimpanan ZERO.' });
+    }
     res.json({ success: true });
   });
 
@@ -3736,8 +4766,14 @@ async function startServer() {
     if (runningTaskIds.has(task.id)) return;
     runningTaskIds.add(task.id);
     const t0 = Date.now();
+    const previousStatus = task.lastStatus;
     task.lastStatus = 'running';
-    saveStore();
+    if (!saveStore()) {
+      task.lastStatus = previousStatus;
+      runningTaskIds.delete(task.id);
+      console.error(`Scheduler task ${task.id} was not started because its running state could not be persisted.`);
+      return;
+    }
 
     try {
       const forcedAgent = task.targetAgent === 'auto' ? undefined : task.targetAgent;
@@ -3758,7 +4794,9 @@ async function startServer() {
         executedAt: task.lastRunAt
       });
       if (store.schedulerLogs.length > 60) store.schedulerLogs.pop();
-      saveStore();
+      if (!saveStore()) {
+        throw new Error('Gagal menyimpan hasil tugas scheduler; notifikasi tidak dikirim.');
+      }
 
       if (task.notifyChannel !== 'none' && task.notifyPeerId.trim() && dispatchChannelMessage) {
         const msgBody = `[ZERO Scheduler: ${task.name}]\n\n${result.text}`;
@@ -3787,7 +4825,9 @@ async function startServer() {
         executedAt: task.lastRunAt
       });
       if (store.schedulerLogs.length > 60) store.schedulerLogs.pop();
-      saveStore();
+      if (!saveStore()) {
+        console.error(`Failed to persist failure state for scheduler task ${task.id}.`);
+      }
     } finally {
       runningTaskIds.delete(task.id);
     }
@@ -3843,7 +4883,10 @@ async function startServer() {
         lastOutput: null
       };
       store.scheduledTasks.unshift(task);
-      saveStore();
+      if (!saveStore()) {
+        store.scheduledTasks.shift();
+        return res.status(500).json({ error: 'Gagal menyimpan tugas terjadwal.' });
+      }
       res.json({ success: true, task, tasks: store.scheduledTasks });
     } catch (error: any) {
       res.status(500).json({ error: error.message });
@@ -3853,6 +4896,7 @@ async function startServer() {
   app.patch('/api/scheduler/tasks/:id', (req, res) => {
     const task = store.scheduledTasks.find((t) => t.id === req.params.id);
     if (!task) return res.status(404).json({ error: 'Tugas terjadwal tidak ditemukan.' });
+    const previousTask = { ...task };
 
     if (typeof req.body.enabled === 'boolean') {
       task.enabled = req.body.enabled;
@@ -3872,15 +4916,21 @@ async function startServer() {
     if (typeof req.body.notifyPeerId === 'string') {
       task.notifyPeerId = req.body.notifyPeerId.trim();
     }
-    saveStore();
+    if (!saveStore()) {
+      Object.assign(task, previousTask);
+      return res.status(500).json({ error: 'Gagal menyimpan perubahan tugas terjadwal.' });
+    }
     res.json({ success: true, task });
   });
 
   app.delete('/api/scheduler/tasks/:id', (req, res) => {
     const idx = store.scheduledTasks.findIndex((t) => t.id === req.params.id);
     if (idx === -1) return res.status(404).json({ error: 'Tugas terjadwal tidak ditemukan.' });
-    store.scheduledTasks.splice(idx, 1);
-    saveStore();
+    const [task] = store.scheduledTasks.splice(idx, 1);
+    if (!saveStore()) {
+      store.scheduledTasks.splice(idx, 0, task);
+      return res.status(500).json({ error: 'Gagal menghapus tugas terjadwal dari penyimpanan ZERO.' });
+    }
     res.json({ success: true });
   });
 
@@ -3888,6 +4938,9 @@ async function startServer() {
     const task = store.scheduledTasks.find((t) => t.id === req.params.id);
     if (!task) return res.status(404).json({ error: 'Tugas terjadwal tidak ditemukan.' });
     await executeScheduledTask(task);
+    if (task.lastStatus !== 'completed') {
+      return res.status(500).json({ success: false, error: task.lastOutput || 'Tugas scheduler gagal.' });
+    }
     res.json({
       success: true,
       task,
@@ -3903,8 +4956,12 @@ async function startServer() {
   app.post('/api/skills/:id/toggle', (req, res) => {
     const skill = store.skills.find((s) => s.id === req.params.id);
     if (!skill) return res.status(404).json({ error: 'Skill tidak ditemukan.' });
+    const previousEnabled = skill.enabled;
     skill.enabled = typeof req.body?.enabled === 'boolean' ? req.body.enabled : !skill.enabled;
-    saveStore();
+    if (!saveStore()) {
+      skill.enabled = previousEnabled;
+      return res.status(500).json({ error: 'Gagal menyimpan status skill.' });
+    }
     res.json({ success: true, skill, skills: store.skills });
   });
 
@@ -4027,7 +5084,7 @@ async function startServer() {
           fs.writeFileSync(tmpPath, JSON.stringify(watcherPayload, null, 2), 'utf8');
           fs.renameSync(tmpPath, path.join(dataDir, 'hermes_watcher.json'));
         } catch {}
-        saveStore();
+        saveStoreWithWarning(saveStore, 'Hermes watcher heartbeat status');
       }
     });
   });
