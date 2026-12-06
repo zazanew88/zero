@@ -1349,9 +1349,9 @@ export default function App() {
         {/* TAB 1: COMMAND CENTER */}
         {activeTab === 'command' && (
           <div className="flex-1 flex flex-col gap-6">
-            <div className="relative overflow-hidden rounded-2xl bg-gradient-to-r from-slate-900 via-slate-900 to-cyan-950/40 border border-slate-800 p-6 flex flex-col md:flex-row items-center justify-between gap-6 shadow-xl">
+            <div className="relative overflow-hidden rounded-2xl bg-gradient-to-r from-slate-900 via-slate-900 to-zinc-900/40 border border-slate-800 p-6 flex flex-col md:flex-row items-center justify-between gap-6 shadow-xl">
               <div className="space-y-2 z-10">
-                <div className="flex items-center gap-2 text-cyan-400 text-xs font-mono uppercase tracking-wider">
+                <div className="flex items-center gap-2 text-amber-400 text-xs font-mono uppercase tracking-wider">
                   <Activity className="w-4 h-4 animate-pulse" /> ZERO Neural Core Active
                 </div>
                 <h2 className="text-2xl md:text-3xl font-bold tracking-tight text-white">Personal Laptop Assistant</h2>
@@ -1360,9 +1360,9 @@ export default function App() {
                 </p>
               </div>
 
-              <div className="flex items-center gap-1.5 h-12 px-6 py-2 bg-slate-950/80 rounded-xl border border-cyan-500/30 z-10">
+              <div className="flex items-center gap-1.5 h-12 px-6 py-2 bg-slate-950/80 rounded-xl border border-amber-500/30 z-10">
                 {[40, 80, 60, 100, 50, 90, 70, 40, 85, 60].map((h, i) => (
-                  <div key={i} className="w-1.5 bg-gradient-to-t from-cyan-500 to-blue-400 rounded-full" style={{ height: `${h}%` }}></div>
+                  <div key={i} className="w-1.5 bg-gradient-to-t from-amber-500 to-blue-400 rounded-full" style={{ height: `${h}%` }}></div>
                 ))}
               </div>
             </div>
@@ -1370,7 +1370,7 @@ export default function App() {
             <div className="flex-1 rounded-2xl bg-slate-900/60 border border-slate-800 flex flex-col overflow-hidden min-h-[400px]">
               <div className="px-5 py-3.5 border-b border-slate-800 bg-slate-900/90 flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-3">
-                  <span className="text-xs font-mono text-cyan-400">ZERO_AUTO_ORCHESTRATOR_STREAM</span>
+                  <span className="text-xs font-mono text-amber-400">ZERO_AUTO_ORCHESTRATOR_STREAM</span>
                   <button
                     onClick={() => saveProviderConfig({ autoRouting: !providerConfig.autoRouting })}
                     className={`px-2.5 py-0.5 rounded-lg text-[10px] font-mono border transition-colors ${
@@ -1383,7 +1383,7 @@ export default function App() {
                   </button>
                 </div>
                 <div className="flex items-center gap-3 text-[11px] font-mono text-slate-400">
-                  <span>JOBS PROCESSED: <strong className="text-cyan-400">{jobs.length}</strong></span>
+                  <span>JOBS PROCESSED: <strong className="text-amber-400">{jobs.length}</strong></span>
                   <span>VOICE: <strong className={voiceReplyEnabled ? 'text-emerald-400' : 'text-slate-500'}>{voiceReplyEnabled ? 'TWO-WAY' : 'TEXT ONLY'}</strong></span>
                 </div>
               </div>
@@ -1397,7 +1397,7 @@ export default function App() {
                     </div>
                     <div className={`p-4 rounded-2xl max-w-2xl text-sm leading-relaxed ${
                       msg.role === 'user' 
-                        ? 'bg-cyan-500 text-slate-950 font-medium rounded-tr-none' 
+                        ? 'bg-amber-500 text-slate-950 font-medium rounded-tr-none' 
                         : 'bg-slate-800/90 border border-slate-700/60 text-slate-100 rounded-tl-none font-mono whitespace-pre-wrap'
                     }`}>
                       {msg.imagePreview && (
@@ -1409,11 +1409,11 @@ export default function App() {
                       )}
                       {msg.text}
                       {msg.role === 'assistant' && (msg.provider || msg.job || (msg.groundingUrls && msg.groundingUrls.length > 0)) && (
-                        <div className="mt-2.5 pt-2 border-t border-slate-700/50 space-y-2 text-[10px] text-cyan-400 font-mono">
+                        <div className="mt-2.5 pt-2 border-t border-slate-700/50 space-y-2 text-[10px] text-amber-400 font-mono">
                           <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
                             {msg.provider && (
                               <span className="flex items-center gap-1">
-                                <Sparkles className="w-3 h-3 text-cyan-400" /> {msg.provider}
+                                <Sparkles className="w-3 h-3 text-amber-400" /> {msg.provider}
                               </span>
                             )}
                             {msg.job && (
@@ -1422,7 +1422,7 @@ export default function App() {
                                 <span className="text-emerald-300">Task: {msg.job.primaryCategory}</span>
                                 <span className="text-amber-300">Model: {msg.job.selectedModel}</span>
                                 {msg.job.subtasks && msg.job.subtasks.length > 1 && (
-                                  <span className="text-cyan-300">Split: {msg.job.subtasks.length} steps</span>
+                                  <span className="text-amber-300">Split: {msg.job.subtasks.length} steps</span>
                                 )}
                                 {msg.job.durationMs !== undefined && (
                                   <span className="text-slate-400 tabular-nums">{msg.job.durationMs}ms</span>
@@ -1431,7 +1431,7 @@ export default function App() {
                                   <button
                                     type="button"
                                     onClick={() => toggleTrace(`cmd-${index}`)}
-                                    className="text-cyan-300 hover:underline flex items-center gap-1"
+                                    className="text-amber-300 hover:underline flex items-center gap-1"
                                   >
                                     <span>Execution Trace ({msg.job.steps.length})</span>
                                     {expandedTraces[`cmd-${index}`] ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
@@ -1472,7 +1472,7 @@ export default function App() {
                                   href={src.uri}
                                   target="_blank"
                                   rel="noopener noreferrer"
-                                  className="text-sky-300 hover:underline flex items-center gap-1"
+                                  className="text-amber-300 hover:underline flex items-center gap-1"
                                 >
                                   <span>{src.title}</span>
                                   <ExternalLink className="w-2.5 h-2.5" />
@@ -1488,8 +1488,8 @@ export default function App() {
 
                 {isThinking && (
                   <div className="flex items-start gap-2">
-                    <div className="p-4 rounded-2xl bg-slate-800/60 border border-slate-700 text-cyan-400 font-mono text-xs flex items-center gap-3">
-                      <RefreshCw className="w-4 h-4 animate-spin text-cyan-400" /> ZERO is processing...
+                    <div className="p-4 rounded-2xl bg-slate-800/60 border border-slate-700 text-amber-400 font-mono text-xs flex items-center gap-3">
+                      <RefreshCw className="w-4 h-4 animate-spin text-amber-400" /> ZERO is processing...
                     </div>
                   </div>
                 )}
@@ -1502,7 +1502,7 @@ export default function App() {
                     <img src={attachedImage.dataUrl} alt={attachedImage.name} className="w-12 h-12 rounded-lg object-cover border border-slate-700" />
                     <div className="text-xs font-mono">
                       <div className="text-slate-200">{attachedImage.name}</div>
-                      <div className="text-[11px] text-cyan-400">Vision Mode siap · kirim prompt atau langsung klik Send</div>
+                      <div className="text-[11px] text-amber-400">Vision Mode siap · kirim prompt atau langsung klik Send</div>
                     </div>
                   </div>
                   <button
@@ -1527,7 +1527,7 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => visionInputRef.current?.click()}
-                  className="p-3 rounded-xl bg-slate-950 border border-slate-800 hover:border-cyan-500/50 text-slate-300 hover:text-cyan-300 transition-colors"
+                  className="p-3 rounded-xl bg-slate-950 border border-slate-800 hover:border-amber-500/50 text-slate-300 hover:text-amber-300 transition-colors"
                   title="Lampirkan gambar / screenshot (PNG, JPEG, WEBP) atau Ctrl+V di kolom ketik"
                 >
                   <Paperclip className="w-4 h-4" />
@@ -1539,11 +1539,11 @@ export default function App() {
                   onPaste={handleVisionPaste}
                   onKeyDown={(e) => e.key === 'Enter' && handleSendMessage()}
                   placeholder="Ketik perintah untuk ZERO, atau paste (Ctrl+V) screenshot untuk analisis Vision..."
-                  className="flex-1 bg-slate-950 border border-slate-800 rounded-xl px-4 py-3 text-sm text-white focus:outline-none focus:border-cyan-500 transition-colors"
+                  className="flex-1 bg-slate-950 border border-slate-800 rounded-xl px-4 py-3 text-sm text-white focus:outline-none focus:border-amber-500 transition-colors"
                 />
                 <button
                   onClick={() => handleSendMessage()}
-                  className="px-5 py-3 bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-semibold rounded-xl transition-colors flex items-center gap-2 shadow-lg shadow-cyan-500/20"
+                  className="px-5 py-3 bg-amber-500 hover:bg-amber-400 text-slate-950 font-semibold rounded-xl transition-colors flex items-center gap-2 shadow-lg shadow-amber-500/20"
                 >
                   <Send className="w-4 h-4" /> Send
                 </button>
@@ -1715,7 +1715,7 @@ export default function App() {
           <div className="flex-1 flex flex-col md:flex-row gap-6 h-[700px]">
             <div className="w-full md:w-80 rounded-2xl bg-slate-900/60 border border-slate-800 flex flex-col overflow-hidden">
               <div className="px-4 py-3.5 border-b border-slate-800 bg-slate-900 flex items-center justify-between">
-                <span className="text-xs font-mono text-cyan-400">LOCAL_WORKSPACE_FILES</span>
+                <span className="text-xs font-mono text-amber-400">LOCAL_WORKSPACE_FILES</span>
                 <button onClick={fetchFiles} className="text-slate-400 hover:text-white p-1 rounded-lg">
                   <RefreshCw className="w-3.5 h-3.5" />
                 </button>
@@ -1726,9 +1726,9 @@ export default function App() {
                     {item.type === 'file' ? (
                       <button
                         onClick={() => loadFileContent(item.path)}
-                        className={`w-full text-left px-3 py-2 rounded-lg flex items-center gap-2 transition-colors ${selectedFile === item.path ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/40' : 'text-slate-300 hover:bg-slate-800'}`}
+                        className={`w-full text-left px-3 py-2 rounded-lg flex items-center gap-2 transition-colors ${selectedFile === item.path ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40' : 'text-slate-300 hover:bg-slate-800'}`}
                       >
-                        <FileText className="w-3.5 h-3.5 text-cyan-400" />
+                        <FileText className="w-3.5 h-3.5 text-amber-400" />
                         <span className="truncate">{item.name}</span>
                       </button>
                     ) : (
@@ -1745,13 +1745,13 @@ export default function App() {
             <div className="flex-1 rounded-2xl bg-slate-900/60 border border-slate-800 flex flex-col overflow-hidden">
               <div className="px-5 py-3.5 border-b border-slate-800 bg-slate-900 flex items-center justify-between">
                 <div className="flex items-center gap-2 font-mono text-xs text-slate-300">
-                  <Code className="w-4 h-4 text-cyan-400" />
+                  <Code className="w-4 h-4 text-amber-400" />
                   <span>{selectedFile || 'No file selected'}</span>
                 </div>
                 {selectedFile && (
                   <button
                     onClick={saveFileContent}
-                    className="px-4 py-1.5 bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-semibold text-xs rounded-lg flex items-center gap-1.5 transition-colors"
+                    className="px-4 py-1.5 bg-amber-500 hover:bg-amber-400 text-slate-950 font-semibold text-xs rounded-lg flex items-center gap-1.5 transition-colors"
                   >
                     <Save className="w-3.5 h-3.5" /> Save Changes
                   </button>
@@ -1786,17 +1786,17 @@ export default function App() {
                 <button
                   key={idx}
                   onClick={() => runTerminalCommand(preset.cmd)}
-                  className="p-4 rounded-xl bg-slate-900 border border-slate-800 hover:border-cyan-500/40 text-left transition-all flex items-center justify-between group"
+                  className="p-4 rounded-xl bg-slate-900 border border-slate-800 hover:border-amber-500/40 text-left transition-all flex items-center justify-between group"
                 >
                   <span className="text-sm font-semibold text-white">{preset.label}</span>
-                  <Play className="w-4 h-4 text-cyan-400 group-hover:scale-110 transition-transform" />
+                  <Play className="w-4 h-4 text-amber-400 group-hover:scale-110 transition-transform" />
                 </button>
               ))}
             </div>
 
             <div className="flex-1 rounded-2xl bg-slate-900/90 border border-slate-800 flex flex-col overflow-hidden">
               <div className="px-5 py-3.5 border-b border-slate-800 bg-slate-900 flex items-center justify-between">
-                <div className="flex items-center gap-2 text-xs font-mono text-cyan-400">
+                <div className="flex items-center gap-2 text-xs font-mono text-amber-400">
                   <Terminal className="w-4 h-4" /> ZERO_SHELL_EXECUTION
                 </div>
                 <button onClick={() => setTerminalOutput('Terminal cleared.\n')} className="text-xs text-slate-400 hover:text-white">
@@ -1810,18 +1810,18 @@ export default function App() {
               </div>
 
               <div className="p-4 bg-slate-900 border-t border-slate-800 flex items-center gap-3">
-                <span className="text-cyan-400 font-mono text-sm">$</span>
+                <span className="text-amber-400 font-mono text-sm">$</span>
                 <input
                   type="text"
                   value={terminalCommand}
                   onChange={(e) => setTerminalCommand(e.target.value)}
                   onKeyDown={(e) => e.key === 'Enter' && runTerminalCommand()}
                   placeholder="Ketik perintah terminal..."
-                  className="flex-1 bg-slate-950 border border-slate-800 rounded-xl px-4 py-2.5 text-xs text-white font-mono focus:outline-none focus:border-cyan-500"
+                  className="flex-1 bg-slate-950 border border-slate-800 rounded-xl px-4 py-2.5 text-xs text-white font-mono focus:outline-none focus:border-amber-500"
                 />
                 <button
                   onClick={() => runTerminalCommand()}
-                  className="px-5 py-2.5 bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-semibold text-xs rounded-xl transition-colors flex items-center gap-1.5"
+                  className="px-5 py-2.5 bg-amber-500 hover:bg-amber-400 text-slate-950 font-semibold text-xs rounded-xl transition-colors flex items-center gap-1.5"
                 >
                   <Play className="w-3.5 h-3.5" /> Execute
                 </button>
@@ -1836,8 +1836,8 @@ export default function App() {
             <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
               <div className="rounded-2xl bg-slate-900/60 border border-slate-800 p-6 flex flex-col justify-between">
                 <div className="flex items-center justify-between mb-4">
-                  <span className="text-xs font-mono text-cyan-400">SYSTEM_PERFORMANCE</span>
-                  <Cpu className="w-5 h-5 text-cyan-400" />
+                  <span className="text-xs font-mono text-amber-400">SYSTEM_PERFORMANCE</span>
+                  <Cpu className="w-5 h-5 text-amber-400" />
                 </div>
                 <div className="space-y-4">
                   <div>
@@ -1846,7 +1846,7 @@ export default function App() {
                       <span className="text-white">18.4%</span>
                     </div>
                     <div className="w-full bg-slate-800 h-2 rounded-full overflow-hidden">
-                      <div className="bg-cyan-500 h-full w-[18%]"></div>
+                      <div className="bg-amber-500 h-full w-[18%]"></div>
                     </div>
                   </div>
                   <div>
@@ -1855,7 +1855,7 @@ export default function App() {
                       <span className="text-white">4.2 GB / 16.0 GB</span>
                     </div>
                     <div className="w-full bg-slate-800 h-2 rounded-full overflow-hidden">
-                      <div className="bg-blue-500 h-full w-[26%]"></div>
+                      <div className="bg-amber-600 h-full w-[26%]"></div>
                     </div>
                   </div>
                 </div>
@@ -1863,8 +1863,8 @@ export default function App() {
 
               <div className="rounded-2xl bg-slate-900/60 border border-slate-800 p-6 flex flex-col justify-between">
                 <div className="flex items-center justify-between mb-4">
-                  <span className="text-xs font-mono text-cyan-400">AUDIO_SYSTEM_CONTROL</span>
-                  {systemState.muted ? <VolumeX className="w-5 h-5 text-red-400" /> : <Volume2 className="w-5 h-5 text-cyan-400" />}
+                  <span className="text-xs font-mono text-amber-400">AUDIO_SYSTEM_CONTROL</span>
+                  {systemState.muted ? <VolumeX className="w-5 h-5 text-red-400" /> : <Volume2 className="w-5 h-5 text-amber-400" />}
                 </div>
                 <div className="space-y-4">
                   <div>
@@ -1878,7 +1878,7 @@ export default function App() {
                       max="100" 
                       value={systemState.volume}
                       onChange={(e) => updateSystemState({ volume: Number(e.target.value) })}
-                      className="w-full accent-cyan-500 cursor-pointer"
+                      className="w-full accent-amber-500 cursor-pointer"
                     />
                   </div>
                   <div className="flex items-center justify-between pt-2">
@@ -1895,8 +1895,8 @@ export default function App() {
 
               <div className="rounded-2xl bg-slate-900/60 border border-slate-800 p-6 flex flex-col justify-between">
                 <div className="flex items-center justify-between mb-4">
-                  <span className="text-xs font-mono text-cyan-400">HARD_DRIVE_&_NETWORK</span>
-                  <HardDrive className="w-5 h-5 text-cyan-400" />
+                  <span className="text-xs font-mono text-amber-400">HARD_DRIVE_&_NETWORK</span>
+                  <HardDrive className="w-5 h-5 text-amber-400" />
                 </div>
                 <div className="space-y-3 font-mono text-xs">
                   <div className="flex justify-between p-3 rounded-xl bg-slate-950/60 border border-slate-800">
@@ -1916,7 +1916,7 @@ export default function App() {
         {/* TAB 7: PERMISSIONS & SECURITY */}
         {activeTab === 'permissions' && (
           <div className="flex-1 flex flex-col gap-6">
-            <section className="rounded-2xl bg-slate-900/60 border border-cyan-900/50 p-5 space-y-4">
+            <section className="rounded-2xl bg-slate-900/60 border border-amber-900/50 p-5 space-y-4">
               <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
                 <div className="space-y-1">
                   <h3 className="text-base font-bold text-white">ZERO Core Background Runtime</h3>
@@ -1949,7 +1949,7 @@ export default function App() {
                       type="button"
                       disabled={!isDesktopShell || !coreStatus?.startupTask.supported || coreTaskBusy}
                       onClick={() => void manageCoreStartupTask('Install')}
-                      className="px-3 py-2 rounded-lg bg-cyan-500/15 border border-cyan-500/40 text-cyan-200 text-xs disabled:opacity-50"
+                      className="px-3 py-2 rounded-lg bg-amber-500/15 border border-amber-500/40 text-cyan-200 text-xs disabled:opacity-50"
                     >
                       {coreTaskBusy ? 'Memproses UAC...' : 'Aktifkan Core Saat Boot'}
                     </button>
@@ -2028,7 +2028,7 @@ export default function App() {
 
             <div className="rounded-2xl bg-slate-900/60 border border-slate-800 p-6">
               <div className="flex items-center gap-3 mb-6">
-                <Shield className="w-6 h-6 text-cyan-400" />
+                <Shield className="w-6 h-6 text-amber-400" />
                 <div>
                   <h3 className="text-lg font-bold text-white">System Access Permissions</h3>
                   <p className="text-xs text-slate-400">Konfigurasi izin akses laptop agar integrasi file lokal dan agen AI berjalan mulus.</p>
@@ -2072,12 +2072,12 @@ export default function App() {
             </div>
 
             {/* Navigasi cepat ke AI & API */}
-            <div className="rounded-2xl bg-gradient-to-r from-slate-900 via-slate-900 to-cyan-950/30 border border-cyan-500/30 p-6 flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
+            <div className="rounded-2xl bg-gradient-to-r from-slate-900 via-slate-900 to-zinc-900/30 border border-amber-500/30 p-6 flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
               <div className="space-y-1">
                 <div className="flex items-center gap-2">
-                  <Zap className="w-5 h-5 text-cyan-400" />
+                  <Zap className="w-5 h-5 text-amber-400" />
                   <h3 className="text-base font-bold text-white">Pusat Konfigurasi AI & API</h3>
-                  <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-cyan-500/20 text-cyan-300 border border-cyan-500/40">
+                  <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300 border border-amber-500/40">
                     MENU UTAMA BARU
                   </span>
                 </div>
@@ -2088,7 +2088,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => setMainNav('providers')}
-                className="px-4 py-2.5 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-slate-950 text-xs font-semibold flex items-center gap-2 transition-all shadow-lg shadow-cyan-500/20 shrink-0"
+                className="px-4 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-semibold flex items-center gap-2 transition-all shadow-lg shadow-amber-500/20 shrink-0"
               >
                 <span>Buka AI & API</span>
                 <ArrowRight className="w-4 h-4" />
@@ -2099,10 +2099,10 @@ export default function App() {
             <div className="rounded-2xl bg-slate-900/60 border border-slate-800 p-6 space-y-4">
               <div className="flex items-center justify-between border-b border-slate-800/80 pb-3">
                 <div className="flex items-center gap-2">
-                  <Activity className="w-4 h-4 text-cyan-400" />
+                  <Activity className="w-4 h-4 text-amber-400" />
                   <h4 className="text-sm font-bold text-white">Live Job Handler & Routing Trace</h4>
                 </div>
-                <button onClick={fetchJobs} className="text-xs font-mono text-cyan-400 hover:underline flex items-center gap-1">
+                <button onClick={fetchJobs} className="text-xs font-mono text-amber-400 hover:underline flex items-center gap-1">
                   <RefreshCw className="w-3.5 h-3.5" /> Refresh Jobs
                 </button>
               </div>
@@ -2115,7 +2115,7 @@ export default function App() {
                   {jobs.slice(0, 10).map((job) => (
                     <div key={job.id} className="p-3 rounded-xl bg-slate-950/80 border border-slate-800 flex flex-col gap-1 text-xs font-mono">
                       <div className="flex flex-wrap items-center justify-between gap-2">
-                        <span className="text-cyan-400 font-bold">{job.id} • {job.assignedAgent}</span>
+                        <span className="text-amber-400 font-bold">{job.id} • {job.assignedAgent}</span>
                         <div className="flex items-center gap-2">
                           <span className="text-emerald-300">{job.primaryCategory}</span>
                           <span className={`px-2 py-0.5 rounded text-[10px] ${
@@ -2160,7 +2160,7 @@ export default function App() {
                       </span>
                     </div>
                     <p className="text-xs text-slate-400">
-                      Sinkronisasi otomatis dengan rilis GitHub <code className="text-cyan-400">zazanew88/zero</code> (Web bundle + Windows Tauri <code>.exe</code>).
+                      Sinkronisasi otomatis dengan rilis GitHub <code className="text-amber-400">zazanew88/zero</code> (Web bundle + Windows Tauri <code>.exe</code>).
                     </p>
                   </div>
                 </div>
@@ -2171,7 +2171,7 @@ export default function App() {
                     disabled={checkingUpdate}
                     className="px-4 py-2 bg-slate-800 hover:bg-slate-700 text-xs font-mono font-medium rounded-xl border border-slate-700 text-slate-200 transition-colors flex items-center gap-2"
                   >
-                    <RefreshCw className={`w-3.5 h-3.5 text-cyan-400 ${checkingUpdate ? 'animate-spin' : ''}`} />
+                    <RefreshCw className={`w-3.5 h-3.5 text-amber-400 ${checkingUpdate ? 'animate-spin' : ''}`} />
                     {checkingUpdate ? 'Checking...' : 'Check Updates'}
                   </button>
                   <button
@@ -2186,7 +2186,7 @@ export default function App() {
                     href={updateInfo?.releaseUrl || 'https://github.com/zazanew88/zero/releases'}
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="px-3.5 py-2 bg-slate-950 hover:bg-slate-800 text-xs font-mono rounded-xl border border-slate-700 text-cyan-300 transition-colors flex items-center gap-1.5"
+                    className="px-3.5 py-2 bg-slate-950 hover:bg-slate-800 text-xs font-mono rounded-xl border border-slate-700 text-amber-300 transition-colors flex items-center gap-1.5"
                   >
                     <span>GitHub Releases</span>
                     <ExternalLink className="w-3.5 h-3.5" />
@@ -2201,7 +2201,7 @@ export default function App() {
                 </div>
                 <div className="p-3.5 rounded-xl bg-slate-950/80 border border-slate-800 flex items-center justify-between">
                   <span className="text-slate-400">Rilis Terbaru Repo:</span>
-                  <span className="text-cyan-400 font-bold">{updateInfo?.latestTag || 'v1.1.0'} ({updateInfo?.remoteCommit || 'main'})</span>
+                  <span className="text-amber-400 font-bold">{updateInfo?.latestTag || 'v1.1.0'} ({updateInfo?.remoteCommit || 'main'})</span>
                 </div>
                 <div className="p-3.5 rounded-xl bg-slate-950/80 border border-slate-800 flex items-center justify-between">
                   <span className="text-slate-400">Terakhir Dicek:</span>
@@ -2210,7 +2210,7 @@ export default function App() {
               </div>
 
               {updateStatusMsg && (
-                <div className="p-3 rounded-xl bg-cyan-950/40 border border-cyan-500/40 text-xs font-mono text-cyan-200">
+                <div className="p-3 rounded-xl bg-zinc-900/40 border border-amber-500/40 text-xs font-mono text-cyan-200">
                   {updateStatusMsg}
                 </div>
               )}
@@ -2225,7 +2225,7 @@ export default function App() {
                         href={asset.downloadUrl}
                         target="_blank"
                         rel="noopener noreferrer"
-                        className="px-3 py-1.5 rounded-lg bg-slate-950 border border-slate-800 hover:border-cyan-500/50 text-xs font-mono text-cyan-300 flex items-center gap-2 transition-colors"
+                        className="px-3 py-1.5 rounded-lg bg-slate-950 border border-slate-800 hover:border-amber-500/50 text-xs font-mono text-amber-300 flex items-center gap-2 transition-colors"
                       >
                         <Download className="w-3 h-3" />
                         <span>{asset.name}</span>
@@ -2303,11 +2303,11 @@ export default function App() {
 
                 <div className="p-4 rounded-xl bg-slate-950/70 border border-slate-800/80 space-y-3 text-xs">
                   <p className="text-slate-300 leading-relaxed">
-                    Ucapkan kalimat <span className="text-cyan-400 font-mono font-bold">"ZERO ONLINE"</span> pada mikrofon laptop Anda untuk membuka ZERO secara otomatis kapan saja, bahkan saat layar sedang meminimalkan aplikasi.
+                    Ucapkan kalimat <span className="text-amber-400 font-mono font-bold">"ZERO ONLINE"</span> pada mikrofon laptop Anda untuk membuka ZERO secara otomatis kapan saja, bahkan saat layar sedang meminimalkan aplikasi.
                   </p>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11px] font-mono text-slate-400 pt-1">
                     <div className="flex items-center gap-2">
-                      <span className="w-2 h-2 rounded-full bg-cyan-400"></span>
+                      <span className="w-2 h-2 rounded-full bg-amber-400"></span>
                       <span>Model lokal: <strong className="text-white">{voiceStatus?.modelReady ? 'Siap digunakan' : voiceStatus?.wakeWordEnabled ? 'Diunduh saat start' : 'Belum diunduh'}</strong></span>
                     </div>
                     <div className="flex items-center gap-2">
@@ -2327,7 +2327,7 @@ export default function App() {
                     className={`w-full sm:w-auto px-5 py-2.5 rounded-xl text-xs font-semibold flex items-center justify-center gap-2 transition-all ${
                       voiceStatus?.wakeWordEnabled
                         ? 'bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/40 text-rose-300'
-                        : 'bg-gradient-to-r from-violet-600 to-cyan-600 hover:from-violet-500 hover:to-cyan-500 text-white shadow-lg shadow-violet-500/20'
+                        : 'bg-gradient-to-r from-violet-600 to-cyan-600 hover:from-violet-500 hover:to-amber-500 text-white shadow-lg shadow-violet-500/20'
                     } disabled:opacity-50`}
                   >
                     {coreTaskBusy ? (
@@ -2370,8 +2370,8 @@ export default function App() {
               <div className="rounded-2xl bg-slate-900/60 border border-slate-800 p-6 space-y-5">
                 <div className="flex items-center justify-between border-b border-slate-800/80 pb-4">
                   <div className="flex items-center gap-3">
-                    <div className="p-2.5 rounded-xl bg-cyan-500/10 border border-cyan-500/30">
-                      <Volume2 className="w-5 h-5 text-cyan-400" />
+                    <div className="p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/30">
+                      <Volume2 className="w-5 h-5 text-amber-400" />
                     </div>
                     <div>
                       <h3 className="text-base font-bold text-white">Suara & Respons Ucapan (TTS)</h3>
@@ -2380,7 +2380,7 @@ export default function App() {
                   </div>
                   <span className={`px-2.5 py-1 rounded-full text-[10px] font-mono border ${
                     voiceReplyEnabled
-                      ? 'bg-cyan-500/15 text-cyan-300 border-cyan-500/40'
+                      ? 'bg-amber-500/15 text-amber-300 border-amber-500/40'
                       : 'bg-slate-800 text-slate-400 border-slate-700'
                   }`}>
                     {voiceReplyEnabled ? 'TTS SUARA: AKTIF' : 'TTS: NONAKTIF'}
@@ -2402,7 +2402,7 @@ export default function App() {
                       }}
                       className={`px-3.5 py-1.5 rounded-lg text-xs font-mono font-medium transition-colors ${
                         voiceReplyEnabled
-                          ? 'bg-cyan-500 text-slate-950 font-bold'
+                          ? 'bg-amber-500 text-slate-950 font-bold'
                           : 'bg-slate-800 text-slate-400 hover:text-white'
                       }`}
                     >
@@ -2414,10 +2414,10 @@ export default function App() {
                   <div className="p-4 rounded-xl bg-slate-950/70 border border-slate-800 space-y-3">
                     <div className="flex items-center justify-between text-xs">
                       <div className="flex items-center gap-2 text-slate-300 font-medium">
-                        {systemState.muted ? <VolumeX className="w-4 h-4 text-rose-400" /> : <Volume2 className="w-4 h-4 text-cyan-400" />}
+                        {systemState.muted ? <VolumeX className="w-4 h-4 text-rose-400" /> : <Volume2 className="w-4 h-4 text-amber-400" />}
                         <span>Volume Audio Laptop</span>
                       </div>
-                      <span className="font-mono text-cyan-300 font-bold">{systemState.volume}%</span>
+                      <span className="font-mono text-amber-300 font-bold">{systemState.volume}%</span>
                     </div>
                     <div className="flex items-center gap-3">
                       <input
@@ -2427,7 +2427,7 @@ export default function App() {
                         value={systemState.volume}
                         onChange={(e) => updateSystemState({ volume: Number(e.target.value) })}
                         aria-label="Volume audio laptop"
-                        className="flex-1 accent-cyan-400 cursor-pointer"
+                        className="flex-1 accent-amber-400 cursor-pointer"
                       />
                       <button
                         type="button"
@@ -2445,8 +2445,8 @@ export default function App() {
 
                   {/* Status Bicara Avatar */}
                   {isSpeaking && (
-                    <div className="p-3.5 rounded-xl bg-cyan-950/40 border border-cyan-500/40 flex items-center justify-between text-xs font-mono">
-                      <div className="flex items-center gap-2 text-cyan-300">
+                    <div className="p-3.5 rounded-xl bg-zinc-900/40 border border-amber-500/40 flex items-center justify-between text-xs font-mono">
+                      <div className="flex items-center gap-2 text-amber-300">
                         <Volume2 className="w-4 h-4 animate-bounce" />
                         <span>ZERO sedang berbicara...</span>
                       </div>
@@ -2490,7 +2490,7 @@ export default function App() {
                   { cmd: '"Jelaskan kode ini..."', desc: 'Mendelegasikan analisis ke DeepAI Code' }
                 ].map((item, idx) => (
                   <div key={idx} className="p-3.5 rounded-xl bg-slate-950/70 border border-slate-800 space-y-1">
-                    <div className="font-mono font-bold text-cyan-300">{item.cmd}</div>
+                    <div className="font-mono font-bold text-amber-300">{item.cmd}</div>
                     <div className="text-slate-400 text-[11px]">{item.desc}</div>
                   </div>
                 ))}
@@ -2516,7 +2516,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => setMainNav('providers')}
-                className="px-4 py-2.5 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-slate-950 text-xs font-semibold flex items-center gap-2 transition-all shadow-lg shadow-cyan-500/20"
+                className="px-4 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-semibold flex items-center gap-2 transition-all shadow-lg shadow-amber-500/20"
               >
                 <Key className="w-4 h-4" />
                 <span>Buka Pengaturan AI & API</span>
@@ -2526,8 +2526,8 @@ export default function App() {
             {/* Hierarki AI ZERO */}
             <div className="rounded-2xl bg-slate-900/60 border border-slate-800 p-6 space-y-5">
               <div className="flex items-center gap-3 border-b border-slate-800/80 pb-4">
-                <div className="p-2.5 rounded-xl bg-cyan-500/10 border border-cyan-500/30">
-                  <Zap className="w-5 h-5 text-cyan-400" />
+                <div className="p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/30">
+                  <Zap className="w-5 h-5 text-amber-400" />
                 </div>
                 <div>
                   <h3 className="text-base font-bold text-white">Hierarki AI di ZERO: Lead, Fallback, dan Sub-agent</h3>
@@ -2547,10 +2547,10 @@ export default function App() {
                   <p className="text-[10px] text-slate-500">API Key berformat token akun Unlid.ai.</p>
                 </div>
 
-                <div className="p-4 rounded-xl bg-slate-950/80 border border-cyan-500/30 space-y-2">
+                <div className="p-4 rounded-xl bg-slate-950/80 border border-amber-500/30 space-y-2">
                   <div className="flex items-center justify-between">
-                    <span className="font-bold text-cyan-300">2. Google Gemini (Cadangan)</span>
-                    <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-cyan-500/20 text-cyan-300">FALLBACK OTOMATIS</span>
+                    <span className="font-bold text-amber-300">2. Google Gemini (Cadangan)</span>
+                    <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-amber-500/20 text-amber-300">FALLBACK OTOMATIS</span>
                   </div>
                   <p className="text-slate-300 text-[11px] leading-relaxed">
                     Jika saldo atau batas token Unlid habis, ZERO secara otomatis beralih ke Gemini tanpa menghentikan percakapan Anda. Anda juga bisa menukar Gemini menjadi Lead jika diinginkan.
@@ -2592,11 +2592,11 @@ export default function App() {
 
                   <div className="p-3.5 rounded-xl bg-slate-950/70 border border-slate-800 space-y-1">
                     <div className="font-semibold text-white flex items-center gap-2">
-                      <span className="w-5 h-5 rounded-full bg-cyan-500/20 text-cyan-400 flex items-center justify-center text-[10px] font-mono">2</span>
+                      <span className="w-5 h-5 rounded-full bg-amber-500/20 text-amber-400 flex items-center justify-center text-[10px] font-mono">2</span>
                       API Key Google AI Studio
                     </div>
                     <p className="text-slate-400 text-[11px] pl-7">
-                      Buat kunci gratis di <a href="https://aistudio.google.com/app/apikey" target="_blank" rel="noopener noreferrer" className="text-cyan-400 underline">Google AI Studio</a>. Tempelkan pada kartu Google Gemini.
+                      Buat kunci gratis di <a href="https://aistudio.google.com/app/apikey" target="_blank" rel="noopener noreferrer" className="text-amber-400 underline">Google AI Studio</a>. Tempelkan pada kartu Google Gemini.
                     </p>
                   </div>
 
@@ -2625,7 +2625,7 @@ export default function App() {
                       <div className="font-semibold text-white">Avatar Mengambang di Windows</div>
                       <p className="text-[11px] text-slate-400">Munculkan avatar bulat di atas browser/game</p>
                     </div>
-                    <kbd className="px-2.5 py-1 bg-slate-900 border border-slate-700 rounded-lg text-cyan-300 font-mono text-[11px]">
+                    <kbd className="px-2.5 py-1 bg-slate-900 border border-slate-700 rounded-lg text-amber-300 font-mono text-[11px]">
                       Ctrl + Shift + Z
                     </kbd>
                   </div>
@@ -2658,7 +2658,7 @@ export default function App() {
                     <button
                       type="button"
                       onClick={() => setMainNav('providers')}
-                      className="px-3 py-1.5 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/40 text-cyan-300 text-xs font-mono transition-colors"
+                      className="px-3 py-1.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/40 text-amber-300 text-xs font-mono transition-colors"
                     >
                       Buka AI & API
                     </button>
