@@ -1,0 +1,13 @@
+{
+  "version": "3.5.0",
+  "assistant": "ZERO OS",
+  "voiceMode": "continuous_wake_word",
+  "soundGain": 85,
+  "permissions": {
+    "microphone": true,
+    "fileSystem": true,
+    "terminalExecution": true,
+    "network": true,
+    "camera": false
+  }
+}

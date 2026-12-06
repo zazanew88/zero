@@ -1,0 +1,3 @@
+The ZERO voice runtime includes vcomp140.dll from NtvLibs.MSVCP.vcomp140.runtime.win-x64 14.52.37029.
+The DLL is Microsoft Corporation software distributed under the Microsoft Visual C++ 2022 Redistributable license:
+https://visualstudio.microsoft.com/license-terms/vs2022-cruntime/

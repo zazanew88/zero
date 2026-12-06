@@ -1,0 +1,57 @@
+name: ZERO OS Release & Auto-Update Build
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows-tauri-exe:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install frontend dependencies
+        run: npm install
+
+      - name: Read app version
+        id: pkg
+        shell: bash
+        run: echo "version=$(node -p 'require("./package.json").version')" >> "$GITHUB_OUTPUT"
+
+      - name: Build production release bundle
+        run: npm run build:release
+
+      - name: Build Tauri Windows Installer (.exe / .msi) & Publish Release
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tagName: v__VERSION__
+          releaseName: 'ZERO OS v__VERSION__'
+          releaseBody: 'Rilis otomatis ZERO OS (Windows Transparent Desktop Overlay + FreeLLMAPI Failover + Auto-Orchestrator + Two-Way Voice).'
+          releaseDraft: false
+          prerelease: false
+          args: '--bundles nsis,msi'
+
+      - name: Upload Web/Node release bundle & manifest
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ steps.pkg.outputs.version }}
+          files: |
+            release/zero-os-v*-bundle.tar.gz
+            release/latest.json
