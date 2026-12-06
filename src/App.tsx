@@ -1018,392 +1018,333 @@ export default function App() {
   };
 
   return (
-    <div className={`text-slate-100 flex flex-col font-sans selection:bg-cyan-500 selection:text-slate-950 transition-colors duration-300 ${isOverlayOnly ? 'min-h-screen bg-transparent pointer-events-none' : 'h-screen overflow-y-auto bg-slate-950'}`}>
+    <div className={`text-zinc-100 flex font-sans selection:bg-amber-500 selection:text-zinc-950 transition-colors duration-300 ${isOverlayOnly ? 'min-h-screen bg-transparent pointer-events-none' : 'h-screen overflow-hidden bg-zinc-950'}`}>
       {/* Quick Return & Desktop Summon HUD in Overlay Mode */}
       {isOverlayOnly && (
-        <div className="fixed top-4 right-4 z-40 pointer-events-auto flex items-center gap-2 bg-slate-900/90 hover:bg-slate-900 text-xs border border-slate-700/80 shadow-2xl backdrop-blur-md rounded-2xl p-1.5 transition-all">
-          <div className="flex items-center gap-1.5 px-2.5 py-1 text-[11px] text-slate-300 font-mono">
-            <span className="w-2 h-2 rounded-full bg-emerald-400 animate-ping inline-block" />
-            <span className="font-semibold text-cyan-400">ZERO Desktop</span>
+        <div className="fixed top-4 right-4 z-40 pointer-events-auto flex items-center gap-2 bg-zinc-900/90 hover:bg-zinc-900 text-xs border border-amber-500/30 shadow-2xl backdrop-blur-md rounded-2xl p-1.5 transition-all">
+          <div className="flex items-center gap-1.5 px-2.5 py-1 text-[11px] text-zinc-300 font-mono">
+            <span className="w-2 h-2 rounded-full bg-amber-400 animate-ping inline-block" />
+            <span className="font-semibold text-amber-400">ZERO Desktop</span>
           </div>
           <button
+            type="button"
             onClick={summonZeroAvatar}
-            className="px-2.5 py-1 rounded-xl bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-300 border border-cyan-500/30 flex items-center gap-1.5 transition-all hover:scale-105 cursor-pointer"
+            className="px-2.5 py-1 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/40 flex items-center gap-1.5 transition-all hover:scale-105 cursor-pointer"
             title="Panggil ZERO langsung ke tengah layar Anda"
           >
-            <Sparkles className="w-3.5 h-3.5 text-cyan-400" />
+            <Sparkles className="w-3.5 h-3.5 text-amber-400" />
             <span>Panggil ZERO</span>
           </button>
           <button
+            type="button"
             onClick={() => toggleDesktopOverlay(false)}
-            className="px-2.5 py-1 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-600/60 flex items-center gap-1.5 transition-all hover:scale-105 cursor-pointer"
+            className="px-2.5 py-1 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-zinc-200 border border-zinc-600/60 flex items-center gap-1.5 transition-all hover:scale-105 cursor-pointer"
             title="Kembali ke Workspace ZERO OS (Ctrl+Shift+Z)"
           >
             <span>Buka Workspace</span>
-            <kbd className="px-1.5 py-0.5 text-[9px] bg-slate-950/80 rounded border border-slate-700 text-slate-400 font-mono">Ctrl+Shift+Z</kbd>
+            <kbd className="px-1.5 py-0.5 text-[9px] bg-zinc-950/80 rounded border border-zinc-700 text-zinc-400 font-mono">Ctrl+Shift+Z</kbd>
           </button>
         </div>
       )}
 
-      {/* Top Bar Contract (Hidden in pure transparent overlay mode) */}
+      {/* Side Menu (Sidebar) - Professional Dark Gold Theme */}
       {!isOverlayOnly && (
-        <header className="flex items-center justify-between gap-6 px-6 py-3.5 border-b border-slate-800/80 bg-slate-900/60 backdrop-blur-md sticky top-0 z-50">
-          {/* Zone 1: Brand */}
-          <div className="flex items-center gap-3 shrink-0">
-            <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-cyan-500 to-blue-600 flex items-center justify-center shadow-lg shadow-cyan-500/20 border border-cyan-400/30 overflow-hidden">
-              <img src="/assets/aistudio/zero-greeting_ef4c8ccc.png" alt="ZERO" className="w-full h-full object-contain" />
+        <aside className="hidden lg:flex w-64 shrink-0 bg-zinc-950 border-r border-amber-500/25 flex-col justify-between p-4 z-30 select-none">
+          <div className="space-y-6">
+            {/* Brand Logo & Header */}
+            <div className="flex items-center gap-3 px-2 py-1">
+              <div className="w-10 h-10 rounded-2xl bg-gradient-to-br from-amber-400 via-amber-500 to-amber-700 flex items-center justify-center shadow-lg shadow-amber-500/20 border border-amber-300/40 overflow-hidden shrink-0">
+                <img src="/assets/aistudio/zero-greeting_ef4c8ccc.png" alt="ZERO" className="w-full h-full object-contain" />
+              </div>
+              <div className="min-w-0">
+                <h1 className="text-base font-bold tracking-tight text-white truncate">ZERO OS</h1>
+                <p className="text-[10px] text-amber-400 font-mono tracking-wider uppercase">DARK GOLD EDITION</p>
+              </div>
             </div>
-            <div>
-              <h1 className="text-base font-bold tracking-tight text-white whitespace-nowrap">ZERO OS</h1>
-              <p className="text-[11px] text-cyan-400 font-mono tracking-wider">ZERO + HERMES + DEEPAI</p>
-            </div>
+
+            {/* Vertical Side Navigation */}
+            <nav className="space-y-1.5">
+              {[
+                { id: 'home' as const, label: 'Beranda', icon: Home, desc: 'Pusat perintah utama' },
+                { id: 'chat' as const, label: 'Percakapan', icon: MessageSquare, desc: 'Chat AI & Hermes' },
+                { id: 'providers' as const, label: 'AI & API', icon: Cpu, desc: 'Unlid, Gemini, FreeLLM', badge: !providerKeyStatus.unlid && !providerKeyStatus.gemini },
+                { id: 'channels' as const, label: 'Bot & Integrasi', icon: Bot, desc: 'Telegram & WhatsApp' },
+                { id: 'voice' as const, label: 'Suara', icon: Mic, desc: 'Wake word & TTS' },
+                { id: 'system' as const, label: 'Sistem', icon: Sliders, desc: 'Files, terminal, izin' },
+                { id: 'help' as const, label: 'Bantuan', icon: HelpCircle, desc: 'Panduan & pintasan' }
+              ].map((item) => {
+                const Icon = item.icon;
+                const isActive = mainNav === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => setMainNav(item.id)}
+                    className={`w-full flex items-center justify-between px-3.5 py-3 rounded-xl transition-all cursor-pointer text-left group ${
+                      isActive
+                        ? 'bg-gradient-to-r from-amber-500/20 to-amber-600/10 border border-amber-500/40 text-amber-300 shadow-lg shadow-amber-500/10 font-semibold'
+                        : 'text-zinc-400 hover:text-zinc-100 hover:bg-zinc-900/80 border border-transparent'
+                    }`}
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      <div className={`p-2 rounded-lg transition-colors ${isActive ? 'bg-amber-500/20 text-amber-400' : 'bg-zinc-900 text-zinc-400 group-hover:text-zinc-200'}`}>
+                        <Icon className="w-4 h-4" />
+                      </div>
+                      <div className="min-w-0">
+                        <div className="text-xs font-medium truncate">{item.label}</div>
+                        <div className="text-[10px] text-zinc-500 truncate">{item.desc}</div>
+                      </div>
+                    </div>
+                    {item.badge && (
+                      <span className="w-2 h-2 rounded-full bg-amber-400 animate-pulse shrink-0" title="Perlu memasang API key" />
+                    )}
+                  </button>
+                );
+              })}
+            </nav>
           </div>
 
-          {/* Zone 2: Navigation Links (7 Clean Indonesian Groups) */}
-          <nav className="hidden lg:flex items-center gap-1 bg-slate-950/70 p-1 rounded-xl border border-slate-800">
-            <button 
-              type="button"
-              onClick={() => setMainNav('home')}
-              className={`px-3 py-1.5 text-xs font-medium rounded-lg transition-all flex items-center gap-1.5 cursor-pointer ${
-                mainNav === 'home'
-                  ? 'bg-cyan-500 text-slate-950 shadow-md font-semibold'
-                  : 'text-slate-400 hover:text-white hover:bg-slate-800/60'
-              }`}
-            >
-              <Home className="w-3.5 h-3.5" />
-              <span>Beranda</span>
-            </button>
-
-            <button 
-              type="button"
-              onClick={() => setMainNav('chat')}
-              className={`px-3 py-1.5 text-xs font-medium rounded-lg transition-all flex items-center gap-1.5 cursor-pointer ${
-                mainNav === 'chat'
-                  ? 'bg-purple-500 text-slate-950 shadow-md font-semibold'
-                  : 'text-slate-400 hover:text-white hover:bg-slate-800/60'
-              }`}
-            >
-              <MessageSquare className="w-3.5 h-3.5" />
-              <span>Percakapan</span>
-            </button>
-
-            <button 
-              type="button"
-              onClick={() => setMainNav('providers')}
-              className={`px-3 py-1.5 text-xs font-medium rounded-lg transition-all flex items-center gap-1.5 cursor-pointer relative ${
-                mainNav === 'providers'
-                  ? 'bg-cyan-500 text-slate-950 shadow-md font-semibold'
-                  : 'text-slate-300 hover:text-white hover:bg-slate-800/60'
-              }`}
-            >
-              <Cpu className="w-3.5 h-3.5 text-cyan-400" />
-              <span>AI & API</span>
-              {!providerKeyStatus.unlid && !providerKeyStatus.gemini && (
-                <span className="w-2 h-2 rounded-full bg-amber-400 animate-pulse ml-0.5" title="Perlu memasang API key" />
-              )}
-            </button>
-
-            <button 
-              type="button"
-              onClick={() => setMainNav('channels')}
-              className={`px-3 py-1.5 text-xs font-medium rounded-lg transition-all flex items-center gap-1.5 cursor-pointer ${
-                mainNav === 'channels'
-                  ? 'bg-sky-500 text-slate-950 shadow-md font-semibold'
-                  : 'text-slate-400 hover:text-white hover:bg-slate-800/60'
-              }`}
-            >
-              <Bot className="w-3.5 h-3.5" />
-              <span>Bot & Integrasi</span>
-            </button>
-
-            <button 
-              type="button"
-              onClick={() => setMainNav('voice')}
-              className={`px-3 py-1.5 text-xs font-medium rounded-lg transition-all flex items-center gap-1.5 cursor-pointer ${
-                mainNav === 'voice'
-                  ? 'bg-emerald-500 text-slate-950 shadow-md font-semibold'
-                  : 'text-slate-400 hover:text-white hover:bg-slate-800/60'
-              }`}
-            >
-              <Mic className="w-3.5 h-3.5" />
-              <span>Suara</span>
-            </button>
-
-            <button 
-              type="button"
-              onClick={() => setMainNav('system')}
-              className={`px-3 py-1.5 text-xs font-medium rounded-lg transition-all flex items-center gap-1.5 cursor-pointer ${
-                mainNav === 'system'
-                  ? 'bg-amber-400 text-slate-950 shadow-md font-semibold'
-                  : 'text-slate-400 hover:text-white hover:bg-slate-800/60'
-              }`}
-            >
-              <Sliders className="w-3.5 h-3.5" />
-              <span>Sistem</span>
-            </button>
-
-            <button 
-              type="button"
-              onClick={() => setMainNav('help')}
-              className={`px-3 py-1.5 text-xs font-medium rounded-lg transition-all flex items-center gap-1.5 cursor-pointer ${
-                mainNav === 'help'
-                  ? 'bg-slate-200 text-slate-950 shadow-md font-semibold'
-                  : 'text-slate-400 hover:text-white hover:bg-slate-800/60'
-              }`}
-            >
-              <HelpCircle className="w-3.5 h-3.5" />
-              <span>Bantuan</span>
-            </button>
-          </nav>
-
-          {/* Zone 3: Primary Action */}
-          <div className="flex items-center gap-2 shrink-0">
-            {updateInfo?.hasUpdate && (
-              <button
-                type="button"
-                onClick={() => { setMainNav('system'); setSystemSubTab('permissions'); }}
-                className="px-3 py-2 text-xs font-mono font-semibold rounded-xl border border-amber-500/50 bg-amber-500/15 text-amber-300 hover:bg-amber-500/25 transition-colors flex items-center gap-1.5 whitespace-nowrap animate-pulse"
-                title="Pembaruan ZERO OS tersedia di GitHub Releases"
-              >
-                <Download className="w-3.5 h-3.5" />
-                <span>Update {updateInfo.latestTag}</span>
-              </button>
-            )}
+          {/* Sidebar Footer Status */}
+          <div className="p-3.5 rounded-xl bg-zinc-900/90 border border-amber-500/20 space-y-2">
+            <div className="flex items-center justify-between text-[11px] font-mono">
+              <span className="text-zinc-400">Lead Provider</span>
+              <span className="text-amber-400 font-bold uppercase">{providerConfig.mode}</span>
+            </div>
+            <div className="flex items-center justify-between text-[11px] font-mono">
+              <span className="text-zinc-400">Core Status</span>
+              <span className="text-emerald-400 font-bold">ONLINE</span>
+            </div>
             <button
-              type="button"
-              onClick={() => {
-                if (isSpeaking) stopSpeaking();
-                setVoiceReplyEnabled(prev => !prev);
-              }}
-              className={`px-3 py-2 text-xs font-medium rounded-xl border transition-colors flex items-center gap-1.5 whitespace-nowrap ${
-                voiceReplyEnabled
-                  ? 'border-emerald-500/40 text-emerald-300 bg-emerald-500/10'
-                  : 'border-slate-700 text-slate-400 bg-slate-900'
-              }`}
-              title="Aktif/nonaktifkan jawaban suara TTS ZERO"
-            >
-              {voiceReplyEnabled ? <Volume2 className="w-3.5 h-3.5" /> : <VolumeX className="w-3.5 h-3.5" />}
-              <span>{isSpeaking ? 'Speaking...' : voiceReplyEnabled ? 'Voice On' : 'Muted'}</span>
-            </button>
-            <button 
               type="button"
               onClick={() => toggleDesktopOverlay(true)}
-              className="px-3 py-2 text-xs font-medium rounded-xl border border-cyan-500/40 text-cyan-300 hover:bg-cyan-500/10 transition-colors flex items-center gap-1.5 whitespace-nowrap group cursor-pointer"
-              title="Lepaskan avatar ZERO melayang bebas di atas semua aplikasi desktop (Ctrl+Shift+Z)"
+              className="w-full mt-1 py-2 px-3 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/30 text-amber-300 text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
             >
-              <Sparkles className="w-3.5 h-3.5 text-cyan-400 group-hover:rotate-12 transition-transform" />
-              <span>Lepaskan ke Desktop</span>
-              <kbd className="hidden sm:inline-block px-1.5 py-0.5 text-[10px] bg-slate-800/90 border border-slate-700 rounded text-slate-400 font-mono">Ctrl+Shift+Z</kbd>
+              <Sparkles className="w-3.5 h-3.5 text-amber-400" />
+              <span>Mode Melayang Desktop</span>
             </button>
-            <button 
-              type="button"
-              onClick={toggleListening}
-              className={`px-4 py-2 text-xs font-medium rounded-xl transition-all flex items-center gap-2 shadow-lg whitespace-nowrap shrink-0 ${isListening ? 'bg-red-500 text-white animate-pulse shadow-red-500/30' : 'bg-cyan-500 text-slate-950 hover:bg-cyan-400 shadow-cyan-500/20 font-semibold'}`}
-            >
-              {isListening ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
-              {isListening ? 'Listening...' : 'Voice Wake'}
-            </button>
-
-            {/* Mobile Hamburger Menu Toggle */}
-            <button
-              type="button"
-              onClick={() => setMobileMenuOpen(prev => !prev)}
-              className="lg:hidden p-2 rounded-xl text-slate-300 hover:text-white hover:bg-slate-800 border border-slate-700 transition-colors"
-              aria-label="Buka menu navigasi"
-            >
-              {mobileMenuOpen ? <X className="w-4 h-4" /> : <Menu className="w-4 h-4" />}
-            </button>
-
-            {/* Window Controls (Minimize, Maximize, Close) */}
-            <div className="flex items-center gap-1 ml-1 pl-2 border-l border-slate-800">
-              <button
-                type="button"
-                onClick={() => {
-                  void getCurrentWindow().minimize().catch(error => {
-                    console.error('Failed to minimize ZERO window:', error);
-                  });
-                }}
-                className="w-7 h-7 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 flex items-center justify-center transition-colors"
-                title="Minimize"
-              >
-                <div className="w-3 h-0.5 bg-current" />
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  void getCurrentWindow().toggleMaximize().catch(error => {
-                    console.error('Failed to maximize or restore ZERO window:', error);
-                  });
-                }}
-                className="w-7 h-7 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 flex items-center justify-center transition-colors"
-                title="Maximize / Restore"
-              >
-                <div className="w-3 h-3 border border-current rounded-sm" />
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  void getCurrentWindow().close().catch(error => {
-                    console.error('Failed to close ZERO window:', error);
-                  });
-                }}
-                className="w-7 h-7 rounded-lg text-slate-400 hover:text-red-400 hover:bg-red-500/20 flex items-center justify-center transition-colors"
-                title="Close"
-              >
-                <X className="w-3.5 h-3.5" />
-              </button>
-            </div>
           </div>
-        </header>
+        </aside>
       )}
 
-      {/* Mobile Navigation Drawer / Dropdown */}
-      {!isOverlayOnly && mobileMenuOpen && (
-        <div className="lg:hidden bg-slate-900/95 border-b border-slate-800 p-4 space-y-2 backdrop-blur-md z-40">
-          <div className="text-[11px] font-mono text-slate-400 uppercase tracking-wider mb-2">Navigasi Utama ZERO</div>
-          <div className="grid grid-cols-2 gap-2">
-            {[
-              { id: 'home' as const, label: 'Beranda', icon: Home, desc: 'Pusat perintah utama' },
-              { id: 'chat' as const, label: 'Percakapan', icon: MessageSquare, desc: 'Chat AI & Hermes' },
-              { id: 'providers' as const, label: 'AI & API', icon: Cpu, desc: 'Unlid, Gemini, FreeLLM' },
-              { id: 'channels' as const, label: 'Bot & Integrasi', icon: Bot, desc: 'Telegram & WhatsApp' },
-              { id: 'voice' as const, label: 'Suara', icon: Mic, desc: 'Wake word & TTS' },
-              { id: 'system' as const, label: 'Sistem', icon: Sliders, desc: 'Files, terminal, izin' },
-              { id: 'help' as const, label: 'Bantuan', icon: HelpCircle, desc: 'Panduan & pintasan' }
-            ].map((item) => {
-              const Icon = item.icon;
-              const isActive = mainNav === item.id;
-              return (
+      {/* Right Content Viewport Container */}
+      <div className="flex-1 flex flex-col h-screen overflow-hidden bg-zinc-950">
+        {/* Top Minimal Header (Window controls, status, mobile menu) */}
+        {!isOverlayOnly && (
+          <header className="flex items-center justify-between gap-4 px-6 py-3 border-b border-amber-500/20 bg-zinc-950/90 backdrop-blur-md z-30 shrink-0">
+            {/* Left: Mobile Title / Hamburger */}
+            <div className="flex items-center gap-3 lg:hidden">
+              <button
+                type="button"
+                onClick={() => setMobileMenuOpen(prev => !prev)}
+                className="p-2 rounded-xl text-zinc-300 hover:text-white hover:bg-zinc-900 border border-amber-500/30 transition-colors"
+                aria-label="Buka menu navigasi"
+              >
+                {mobileMenuOpen ? <X className="w-4 h-4" /> : <Menu className="w-4 h-4" />}
+              </button>
+              <div className="flex items-center gap-2">
+                <div className="w-7 h-7 rounded-lg bg-amber-500/20 border border-amber-500/40 flex items-center justify-center text-amber-400 font-bold text-xs">
+                  Z
+                </div>
+                <span className="text-sm font-bold text-white">ZERO OS</span>
+              </div>
+            </div>
+
+            <div className="hidden lg:flex items-center gap-2 text-xs text-zinc-400 font-mono">
+              <span className="w-2 h-2 rounded-full bg-amber-400" />
+              <span>Desktop OS Workspace Active</span>
+            </div>
+
+            {/* Right Actions */}
+            <div className="flex items-center gap-2.5 ml-auto">
+              {updateInfo?.hasUpdate && (
                 <button
-                  key={item.id}
+                  type="button"
+                  onClick={() => { setMainNav('system'); setSystemSubTab('permissions'); }}
+                  className="px-3 py-1.5 text-xs font-mono font-semibold rounded-xl border border-amber-500/50 bg-amber-500/15 text-amber-300 hover:bg-amber-500/25 transition-colors flex items-center gap-1.5 whitespace-nowrap animate-pulse"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>Update {updateInfo.latestTag}</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  if (isSpeaking) stopSpeaking();
+                  setVoiceReplyEnabled(prev => !prev);
+                }}
+                className={`px-3 py-1.5 text-xs font-medium rounded-xl border transition-colors flex items-center gap-1.5 whitespace-nowrap ${
+                  voiceReplyEnabled
+                    ? 'border-amber-500/40 text-amber-300 bg-amber-500/10'
+                    : 'border-zinc-800 text-zinc-400 bg-zinc-900'
+                }`}
+                title="Aktif/nonaktifkan jawaban suara TTS ZERO"
+              >
+                {voiceReplyEnabled ? <Volume2 className="w-3.5 h-3.5 text-amber-400" /> : <VolumeX className="w-3.5 h-3.5" />}
+                <span>{isSpeaking ? 'Speaking...' : voiceReplyEnabled ? 'Voice On' : 'Muted'}</span>
+              </button>
+              <button 
+                type="button"
+                onClick={toggleListening}
+                className={`px-3.5 py-1.5 text-xs font-medium rounded-xl transition-all flex items-center gap-1.5 shadow-lg whitespace-nowrap shrink-0 ${
+                  isListening 
+                    ? 'bg-rose-500 text-white animate-pulse shadow-rose-500/30' 
+                    : 'bg-gradient-to-r from-amber-500 to-amber-600 text-zinc-950 hover:from-amber-400 hover:to-amber-500 font-bold shadow-amber-500/20'
+                }`}
+              >
+                {isListening ? <MicOff className="w-3.5 h-3.5" /> : <Mic className="w-3.5 h-3.5" />}
+                <span>{isListening ? 'Listening...' : 'Voice Wake'}</span>
+              </button>
+
+              {/* Window Controls */}
+              <div className="flex items-center gap-1 ml-1 pl-2 border-l border-zinc-800">
+                <button
                   type="button"
                   onClick={() => {
-                    setMainNav(item.id);
-                    setMobileMenuOpen(false);
+                    void getCurrentWindow().minimize().catch(error => console.error(error));
                   }}
-                  className={`p-3 rounded-xl border text-left transition-colors flex flex-col gap-1 ${
-                    isActive
-                      ? 'bg-cyan-500/15 border-cyan-400 text-white font-semibold'
-                      : 'bg-slate-950/60 border-slate-800 text-slate-300 hover:bg-slate-800'
-                  }`}
+                  className="w-7 h-7 rounded-lg text-zinc-400 hover:text-white hover:bg-zinc-900 flex items-center justify-center transition-colors"
+                  title="Minimize"
                 >
-                  <div className="flex items-center gap-2">
-                    <Icon className={`w-4 h-4 ${isActive ? 'text-cyan-400' : 'text-slate-400'}`} />
-                    <span className="text-xs font-bold">{item.label}</span>
-                  </div>
-                  <span className="text-[10px] text-slate-400">{item.desc}</span>
+                  <div className="w-3 h-0.5 bg-current" />
                 </button>
-              );
-            })}
+                <button
+                  type="button"
+                  onClick={() => {
+                    void getCurrentWindow().toggleMaximize().catch(error => console.error(error));
+                  }}
+                  className="w-7 h-7 rounded-lg text-zinc-400 hover:text-white hover:bg-zinc-900 flex items-center justify-center transition-colors"
+                  title="Maximize / Restore"
+                >
+                  <div className="w-3 h-3 border border-current rounded-sm" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    void getCurrentWindow().close().catch(error => console.error(error));
+                  }}
+                  className="w-7 h-7 rounded-lg text-zinc-400 hover:text-red-400 hover:bg-red-500/20 flex items-center justify-center transition-colors"
+                  title="Close"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+          </header>
+        )}
+
+        {/* Mobile Navigation Drawer */}
+        {!isOverlayOnly && mobileMenuOpen && (
+          <div className="lg:hidden bg-zinc-950/95 border-b border-amber-500/30 p-4 space-y-2 backdrop-blur-md z-40 shrink-0">
+            <div className="text-[11px] font-mono text-amber-400 uppercase tracking-wider mb-2">Navigasi Utama ZERO</div>
+            <div className="grid grid-cols-2 gap-2">
+              {[
+                { id: 'home' as const, label: 'Beranda', icon: Home, desc: 'Pusat perintah' },
+                { id: 'chat' as const, label: 'Percakapan', icon: MessageSquare, desc: 'Chat AI & Hermes' },
+                { id: 'providers' as const, label: 'AI & API', icon: Cpu, desc: 'Unlid, Gemini, FreeLLM' },
+                { id: 'channels' as const, label: 'Bot & Integrasi', icon: Bot, desc: 'Telegram & WA' },
+                { id: 'voice' as const, label: 'Suara', icon: Mic, desc: 'Wake word & TTS' },
+                { id: 'system' as const, label: 'Sistem', icon: Sliders, desc: 'Files, terminal, izin' },
+                { id: 'help' as const, label: 'Bantuan', icon: HelpCircle, desc: 'Panduan' }
+              ].map((item) => {
+                const Icon = item.icon;
+                const isActive = mainNav === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => {
+                      setMainNav(item.id);
+                      setMobileMenuOpen(false);
+                    }}
+                    className={`p-3 rounded-xl border text-left transition-colors flex flex-col gap-1 ${
+                      isActive
+                        ? 'bg-amber-500/20 border-amber-400 text-amber-300 font-semibold'
+                        : 'bg-zinc-900 border-zinc-800 text-zinc-300 hover:bg-zinc-800'
+                    }`}
+                  >
+                    <div className="flex items-center gap-2">
+                      <Icon className={`w-4 h-4 ${isActive ? 'text-amber-400' : 'text-zinc-400'}`} />
+                      <span className="text-xs font-bold">{item.label}</span>
+                    </div>
+                    <span className="text-[10px] text-zinc-500">{item.desc}</span>
+                  </button>
+                );
+              })}
+            </div>
           </div>
-        </div>
-      )}
+        )}
 
-      {/* Sub-Navigation for Percakapan (Chat) */}
-      {!isOverlayOnly && mainNav === 'chat' && (
-        <div className="flex items-center gap-2 px-6 py-2.5 bg-slate-900/90 border-b border-slate-800 overflow-x-auto sticky top-[57px] z-40 backdrop-blur-sm">
-          <span className="text-xs text-slate-400 pr-2">Pilih Agen AI:</span>
-          <button
-            type="button"
-            onClick={() => setChatSubTab('zero')}
-            className={`px-3 py-1 rounded-lg text-xs font-medium transition-colors ${
-              chatSubTab === 'zero'
-                ? 'bg-cyan-500 text-slate-950 font-semibold shadow-sm'
-                : 'text-slate-400 hover:text-white bg-slate-800/60'
-            }`}
-          >
-            ZERO Core
-          </button>
-          <button
-            type="button"
-            onClick={() => setChatSubTab('hermes')}
-            className={`px-3 py-1 rounded-lg text-xs font-medium transition-colors ${
-              chatSubTab === 'hermes'
-                ? 'bg-purple-500 text-slate-950 font-semibold shadow-sm'
-                : 'text-slate-400 hover:text-white bg-slate-800/60'
-            }`}
-          >
-            Hermes Agent
-          </button>
-          <button
-            type="button"
-            onClick={() => setChatSubTab('deepai')}
-            className={`px-3 py-1 rounded-lg text-xs font-medium transition-colors ${
-              chatSubTab === 'deepai'
-                ? 'bg-emerald-500 text-slate-950 font-semibold shadow-sm'
-                : 'text-slate-400 hover:text-white bg-slate-800/60'
-            }`}
-          >
-            DeepAI Code
-          </button>
-        </div>
-      )}
+        {/* Sub-Navigation for Percakapan (Chat) */}
+        {!isOverlayOnly && mainNav === 'chat' && (
+          <div className="flex items-center gap-2 px-6 py-2.5 bg-zinc-900/90 border-b border-amber-500/20 overflow-x-auto z-20 shrink-0 backdrop-blur-sm">
+            <span className="text-xs text-zinc-400 pr-2">Pilih Agen AI:</span>
+            <button
+              type="button"
+              onClick={() => setChatSubTab('zero')}
+              className={`px-3 py-1 rounded-lg text-xs font-medium transition-colors ${
+                chatSubTab === 'zero'
+                  ? 'bg-amber-500 text-zinc-950 font-bold shadow-sm'
+                  : 'text-zinc-400 hover:text-white bg-zinc-800/80'
+              }`}
+            >
+              ZERO Core
+            </button>
+            <button
+              type="button"
+              onClick={() => setChatSubTab('hermes')}
+              className={`px-3 py-1 rounded-lg text-xs font-medium transition-colors ${
+                chatSubTab === 'hermes'
+                  ? 'bg-amber-500 text-zinc-950 font-bold shadow-sm'
+                  : 'text-zinc-400 hover:text-white bg-zinc-800/80'
+              }`}
+            >
+              Hermes Agent
+            </button>
+            <button
+              type="button"
+              onClick={() => setChatSubTab('deepai')}
+              className={`px-3 py-1 rounded-lg text-xs font-medium transition-colors ${
+                chatSubTab === 'deepai'
+                  ? 'bg-amber-500 text-zinc-950 font-bold shadow-sm'
+                  : 'text-zinc-400 hover:text-white bg-zinc-800/80'
+              }`}
+            >
+              DeepAI Code
+            </button>
+          </div>
+        )}
 
-      {/* Sub-Navigation for Sistem */}
-      {!isOverlayOnly && mainNav === 'system' && (
-        <div className="flex items-center gap-2 px-6 py-2.5 bg-slate-900/90 border-b border-slate-800 overflow-x-auto sticky top-[57px] z-40 backdrop-blur-sm">
-          <span className="text-xs text-slate-400 pr-2">Modul Sistem:</span>
-          <button
-            type="button"
-            onClick={() => setSystemSubTab('autonomy')}
-            className={`px-3 py-1 rounded-lg text-xs font-medium transition-colors ${
-              systemSubTab === 'autonomy'
-                ? 'bg-amber-400 text-slate-950 font-semibold shadow-sm'
-                : 'text-slate-400 hover:text-white bg-slate-800/60'
-            }`}
-          >
-            Autonomy & Skills
-          </button>
-          <button
-            type="button"
-            onClick={() => setSystemSubTab('files')}
-            className={`px-3 py-1 rounded-lg text-xs font-medium transition-colors ${
-              systemSubTab === 'files'
-                ? 'bg-cyan-500 text-slate-950 font-semibold shadow-sm'
-                : 'text-slate-400 hover:text-white bg-slate-800/60'
-            }`}
-          >
-            File Explorer
-          </button>
-          <button
-            type="button"
-            onClick={() => setSystemSubTab('terminal')}
-            className={`px-3 py-1 rounded-lg text-xs font-medium transition-colors ${
-              systemSubTab === 'terminal'
-                ? 'bg-cyan-500 text-slate-950 font-semibold shadow-sm'
-                : 'text-slate-400 hover:text-white bg-slate-800/60'
-            }`}
-          >
-            Terminal
-          </button>
-          <button
-            type="button"
-            onClick={() => setSystemSubTab('system')}
-            className={`px-3 py-1 rounded-lg text-xs font-medium transition-colors ${
-              systemSubTab === 'system'
-                ? 'bg-cyan-500 text-slate-950 font-semibold shadow-sm'
-                : 'text-slate-400 hover:text-white bg-slate-800/60'
-            }`}
-          >
-            Layanan & Hardware
-          </button>
-          <button
-            type="button"
-            onClick={() => setSystemSubTab('permissions')}
-            className={`px-3 py-1 rounded-lg text-xs font-medium transition-colors ${
-              systemSubTab === 'permissions'
-                ? 'bg-cyan-500 text-slate-950 font-semibold shadow-sm'
-                : 'text-slate-400 hover:text-white bg-slate-800/60'
-            }`}
-          >
-            Izin & Pembaruan
-          </button>
-        </div>
-      )}
+        {/* Sub-Navigation for Sistem */}
+        {!isOverlayOnly && mainNav === 'system' && (
+          <div className="flex items-center gap-2 px-6 py-2.5 bg-zinc-900/90 border-b border-amber-500/20 overflow-x-auto z-20 shrink-0 backdrop-blur-sm">
+            <span className="text-xs text-zinc-400 pr-2">Modul Sistem:</span>
+            {[
+              { id: 'autonomy' as const, label: 'Autonomy & Skills' },
+              { id: 'files' as const, label: 'File Explorer' },
+              { id: 'terminal' as const, label: 'Terminal' },
+              { id: 'system' as const, label: 'Layanan & Hardware' },
+              { id: 'permissions' as const, label: 'Izin & Pembaruan' }
+            ].map((sub) => (
+              <button
+                key={sub.id}
+                type="button"
+                onClick={() => setSystemSubTab(sub.id)}
+                className={`px-3 py-1 rounded-lg text-xs font-medium transition-colors ${
+                  systemSubTab === sub.id
+                    ? 'bg-amber-500 text-zinc-950 font-bold shadow-sm'
+                    : 'text-zinc-400 hover:text-white bg-zinc-800/80'
+                }`}
+              >
+                {sub.label}
+              </button>
+            ))}
+          </div>
+        )}
 
-      {/* Main Viewport Content */}
-      {!isOverlayOnly && (
-        <main className="flex-1 flex flex-col p-4 md:p-6 max-w-7xl mx-auto w-full">
+        {/* Main Scrollable Viewport Content */}
+        {!isOverlayOnly && (
+          <main className="flex-1 flex flex-col overflow-y-auto p-4 md:p-6 bg-zinc-950">
+            <div className="max-w-7xl mx-auto w-full flex-1 flex flex-col">
         
         {/* TAB 1: COMMAND CENTER */}
         {activeTab === 'command' && (
@@ -2728,8 +2669,10 @@ export default function App() {
           </div>
         )}
 
-        </main>
-      )}
+            </div>
+          </main>
+        )}
+      </div>
 
       {/* Floating Interactive Avatar Widget */}
       <FloatingAvatar 
