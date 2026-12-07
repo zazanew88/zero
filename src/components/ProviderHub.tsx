@@ -24,18 +24,17 @@ import {
 } from 'lucide-react';
 
 export interface ProviderConfig {
-  mode: 'gemini' | 'unlid';
   autoRouting: boolean;
+  freeLlmApiEnabled: boolean;
   unlidBaseUrl: string;
   freellmApiUrl: string;
   unlidModel: string;
-  freeLlmSubAgentsEnabled: boolean;
   topModels: Record<string, { gemini: string; freellmapi: string; agent: string; label: string; rankReason?: string }>;
 }
 
 export interface ProviderTestResult {
-  provider: 'unlid' | 'gemini' | 'freellmapi';
-  status: 'online' | 'missing_key' | 'auth_failed' | 'rate_limited' | 'offline' | 'model_not_found' | 'error';
+  provider: 'unlid' | 'gemini' | 'freellmapi' | 'nvidia';
+  status: 'online' | 'missing_key' | 'auth_failed' | 'rate_limited' | 'offline' | 'model_not_found' | 'timeout' | 'error';
   message: string;
   guidance?: string;
   statusCode?: number;
@@ -53,12 +52,11 @@ interface ProviderHubProps {
 export function ProviderHub({ onConfigChanged, jobsCount = 0 }: ProviderHubProps) {
   // Provider Config State
   const [config, setConfig] = useState<ProviderConfig>({
-    mode: 'unlid',
     autoRouting: true,
+    freeLlmApiEnabled: true,
     unlidBaseUrl: 'https://api.unlid.ai/v1',
     freellmApiUrl: 'http://127.0.0.1:31415/v1',
     unlidModel: 'glm-5.3-flash-uncensored',
-    freeLlmSubAgentsEnabled: true,
     topModels: {}
   });
 
@@ -67,10 +65,12 @@ export function ProviderHub({ onConfigChanged, jobsCount = 0 }: ProviderHubProps
     unlid: boolean;
     gemini: boolean;
     freellmapi: boolean;
+    nvidia: boolean;
   }>({
     unlid: false,
     gemini: false,
-    freellmapi: false
+    freellmapi: false,
+    nvidia: false
   });
 
   const [topModelCatalog, setTopModelCatalog] = useState<Record<string, any>>({});
@@ -86,8 +86,9 @@ export function ProviderHub({ onConfigChanged, jobsCount = 0 }: ProviderHubProps
   const [freellmEndpointInput, setFreellmEndpointInput] = useState('http://127.0.0.1:31415/v1');
   const [savingFreellmEndpoint, setSavingFreellmEndpoint] = useState(false);
   const [freellmEndpointSaved, setFreellmEndpointSaved] = useState(false);
+  const [savingProviderMode, setSavingProviderMode] = useState(false);
 
-  // Sub-agent models inputs
+  // Worker model inputs
   const [subAgentModels, setSubAgentModels] = useState<Record<string, string>>({});
   const [savingSubAgentModels, setSavingSubAgentModels] = useState(false);
   const [subAgentModelsSaved, setSubAgentModelsSaved] = useState(false);
@@ -97,10 +98,12 @@ export function ProviderHub({ onConfigChanged, jobsCount = 0 }: ProviderHubProps
     unlid: string;
     gemini: string;
     freellmapi: string;
+    nvidia: string;
   }>({
     unlid: '',
     gemini: '',
-    freellmapi: ''
+    freellmapi: '',
+    nvidia: ''
   });
 
   // Password visibility toggles
@@ -108,10 +111,12 @@ export function ProviderHub({ onConfigChanged, jobsCount = 0 }: ProviderHubProps
     unlid: boolean;
     gemini: boolean;
     freellmapi: boolean;
+    nvidia: boolean;
   }>({
     unlid: false,
     gemini: false,
-    freellmapi: false
+    freellmapi: false,
+    nvidia: false
   });
 
   // Per-provider save button states
@@ -125,6 +130,7 @@ export function ProviderHub({ onConfigChanged, jobsCount = 0 }: ProviderHubProps
     unlid?: ProviderTestResult;
     gemini?: ProviderTestResult;
     freellmapi?: ProviderTestResult;
+    nvidia?: ProviderTestResult;
   }>({});
 
   // Detection state
@@ -139,7 +145,7 @@ export function ProviderHub({ onConfigChanged, jobsCount = 0 }: ProviderHubProps
   // Delete key confirmation modal state
   const [deleteModal, setDeleteModal] = useState<{
     isOpen: boolean;
-    provider: 'unlid' | 'gemini' | 'freellmapi';
+    provider: 'unlid' | 'gemini' | 'freellmapi' | 'nvidia';
     providerName: string;
   } | null>(null);
   const [deletingKey, setDeletingKey] = useState(false);
@@ -186,7 +192,8 @@ export function ProviderHub({ onConfigChanged, jobsCount = 0 }: ProviderHubProps
       setHasKeys({
         unlid: Boolean(data.hasUnlidKey),
         gemini: Boolean(data.hasGeminiKey),
-        freellmapi: Boolean(data.hasFreeLlmApiKey)
+        freellmapi: Boolean(data.hasFreeLlmApiKey),
+        nvidia: Boolean(data.hasNvidiaKey)
       });
     } catch (err) {
       console.error('Failed to load AI provider config:', err);
@@ -260,7 +267,16 @@ export function ProviderHub({ onConfigChanged, jobsCount = 0 }: ProviderHubProps
     }
   };
 
-  // Save Sub-Agent Models
+  const handleToggleFreeLlmApi = async () => {
+    setSavingProviderMode(true);
+    await saveConfigPartial(
+      { freeLlmApiEnabled: !config.freeLlmApiEnabled },
+      `Mode ${!config.freeLlmApiEnabled ? 'FreeLLMAPI ON' : 'FreeLLMAPI OFF'} berhasil disimpan.`
+    );
+    setSavingProviderMode(false);
+  };
+
+  // Save worker models
   const handleSaveSubAgentModels = async () => {
     setSavingSubAgentModels(true);
     setSubAgentModelsSaved(false);
@@ -277,7 +293,7 @@ export function ProviderHub({ onConfigChanged, jobsCount = 0 }: ProviderHubProps
 
     const ok = await saveConfigPartial(
       { topModels: updatedTopModels },
-      'Model sub-agent per kategori berhasil disimpan.'
+      'Model worker per kategori berhasil disimpan.'
     );
     setSavingSubAgentModels(false);
     if (ok) {
@@ -287,7 +303,7 @@ export function ProviderHub({ onConfigChanged, jobsCount = 0 }: ProviderHubProps
   };
 
   // Save API Key
-  const handleSaveApiKey = async (provider: 'unlid' | 'gemini' | 'freellmapi') => {
+  const handleSaveApiKey = async (provider: 'unlid' | 'gemini' | 'freellmapi' | 'nvidia') => {
     const key = keyInputs[provider].trim();
     if (!key) return;
 
@@ -312,7 +328,8 @@ export function ProviderHub({ onConfigChanged, jobsCount = 0 }: ProviderHubProps
       const labelMap = {
         unlid: 'Key Unlid.ai',
         gemini: 'Key Google Gemini',
-        freellmapi: 'Unified API Key FreeLLMAPI'
+        freellmapi: 'Unified API Key FreeLLMAPI',
+        nvidia: 'Key NVIDIA Build'
       };
       setFeedback({
         type: 'success',
@@ -373,7 +390,7 @@ export function ProviderHub({ onConfigChanged, jobsCount = 0 }: ProviderHubProps
   };
 
   // Test single provider connection
-  const handleTestProvider = async (provider: 'unlid' | 'gemini' | 'freellmapi') => {
+  const handleTestProvider = async (provider: 'unlid' | 'gemini' | 'freellmapi' | 'nvidia') => {
     setTestingProvider(provider);
     try {
       const res = await fetch(`/api/ai/providers/test/${provider}`);
@@ -404,7 +421,8 @@ export function ProviderHub({ onConfigChanged, jobsCount = 0 }: ProviderHubProps
       setTestResults({
         unlid: data.unlid,
         gemini: data.gemini,
-        freellmapi: data.freellmapi
+        freellmapi: data.freellmapi,
+        nvidia: data.nvidia
       });
     } catch (err: any) {
       setFeedback({
@@ -503,6 +521,13 @@ export function ProviderHub({ onConfigChanged, jobsCount = 0 }: ProviderHubProps
             Model Tidak Tersedia (404)
           </span>
         );
+      case 'timeout':
+        return (
+          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-semibold bg-amber-500/15 text-amber-300 border border-amber-500/30">
+            <Clock className="w-3.5 h-3.5 text-amber-400" />
+            Timeout (504)
+          </span>
+        );
       case 'missing_key':
         return (
           <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-semibold bg-amber-500/15 text-amber-300 border border-amber-500/30">
@@ -528,8 +553,6 @@ export function ProviderHub({ onConfigChanged, jobsCount = 0 }: ProviderHubProps
       </div>
     );
   }
-
-  const isUnlidLead = config.mode === 'unlid';
 
   return (
     <div className="space-y-6 pb-12">
@@ -649,7 +672,7 @@ export function ProviderHub({ onConfigChanged, jobsCount = 0 }: ProviderHubProps
               <div className="flex items-center justify-between">
                 <span className="text-xs font-bold text-white flex items-center gap-1.5">
                   <span className="w-5 h-5 rounded-full bg-amber-500/25 text-amber-400 flex items-center justify-center text-[11px] font-mono border border-amber-400/40">2</span>
-                  Google Gemini (Fallback)
+                  Google Gemini (Tes & Fitur Khusus)
                 </span>
                 {hasKeys.gemini ? (
                   <CheckCircle2 className="w-4 h-4 text-emerald-400" />
@@ -658,7 +681,7 @@ export function ProviderHub({ onConfigChanged, jobsCount = 0 }: ProviderHubProps
                 )}
               </div>
               <p className="text-xs text-zinc-300 leading-relaxed">
-                Buka Google AI Studio, buat API key baru, salin, dan tempelkan ke kartu Gemini. Key ini dipakai saat Unlid kehabisan kuota atau gagal.
+                Buka Google AI Studio, buat API key, lalu tempelkan ke kartu Gemini. Gemini hanya dipakai untuk pengujian koneksi dan fitur khusus yang memang memerlukannya, bukan fallback percakapan atau tugas.
               </p>
               <a
                 href="https://aistudio.google.com/app/apikey"
@@ -676,12 +699,12 @@ export function ProviderHub({ onConfigChanged, jobsCount = 0 }: ProviderHubProps
               <div className="flex items-center justify-between">
                 <span className="text-xs font-bold text-white flex items-center gap-1.5">
                   <span className="w-5 h-5 rounded-full bg-amber-500/25 text-amber-400 flex items-center justify-center text-[11px] font-mono border border-amber-400/40">3</span>
-                  FreeLLMAPI (Sub-Agent)
+                  FreeLLMAPI (Percakapan + Worker + Auditor)
                 </span>
                 {hasKeys.freellmapi ? (
                   <CheckCircle2 className="w-4 h-4 text-emerald-400" />
                 ) : (
-                  <span className="text-[11px] text-amber-400 font-medium">Opsional</span>
+                  <span className="text-[11px] text-amber-400 font-medium">Wajib</span>
                 )}
               </div>
               <p className="text-xs text-zinc-300 leading-relaxed">
@@ -708,17 +731,17 @@ export function ProviderHub({ onConfigChanged, jobsCount = 0 }: ProviderHubProps
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
-          {/* Item 1: Provider Lead */}
+          {/* Item 1: Conversation and task flow */}
           <div className="p-3.5 rounded-xl bg-zinc-950/80 border border-amber-500/20 space-y-1">
-            <span className="text-xs text-zinc-400">Provider Lead Aktif:</span>
+            <span className="text-xs text-zinc-400">Alur model ZERO:</span>
             <div className="flex items-center gap-2">
               <span className="w-2.5 h-2.5 rounded-full bg-amber-400 animate-pulse shadow-[0_0_8px_rgba(251,191,36,0.8)]" />
               <strong className="text-sm text-amber-300 font-bold drop-shadow-[0_0_6px_rgba(251,191,36,0.4)]">
-                {isUnlidLead ? 'Unlid.ai (Utama)' : 'Google Gemini (Utama)'}
+                FreeLLMAPI menangani percakapan
               </strong>
             </div>
             <p className="text-[11px] text-zinc-400 font-mono">
-              Fallback: {isUnlidLead ? 'Google Gemini' : 'Unlid.ai'}
+              Tugas: Unlid (1x) → worker + auditor FreeLLMAPI
             </p>
           </div>
 
@@ -740,7 +763,7 @@ export function ProviderHub({ onConfigChanged, jobsCount = 0 }: ProviderHubProps
               {renderStatusBadge(testResults.gemini, hasKeys.gemini)}
             </div>
             <p className="text-[11px] text-zinc-400 font-mono">
-              Peran: {isUnlidLead ? 'Fallback Kedua' : 'Model Utama'}
+              Peran: Tes koneksi dan fitur Gemini khusus
             </p>
           </div>
 
@@ -751,76 +774,57 @@ export function ProviderHub({ onConfigChanged, jobsCount = 0 }: ProviderHubProps
               {renderStatusBadge(testResults.freellmapi, hasKeys.freellmapi)}
             </div>
             <p className="text-[11px] text-zinc-400 font-mono">
-              Sub-Agent: {config.freeLlmSubAgentsEnabled ? 'Aktif' : 'Nonaktif'}
+              Routing: {config.freeLlmApiEnabled ? 'aktif' : 'nonaktif'}
             </p>
           </div>
         </div>
       </div>
 
-      {/* SECTION E: Pemilihan Provider Lead */}
+      {/* SECTION E: Provider routing mode */}
       <div className="p-5 rounded-2xl bg-zinc-900/80 border border-amber-500/30 space-y-3">
-        <div className="space-y-1">
-          <h3 className="text-sm font-bold text-amber-300 flex items-center gap-2 drop-shadow-[0_0_6px_rgba(251,191,36,0.3)]">
-            <Layers className="w-4 h-4 text-amber-400" />
-            Pilih Siapa yang Memimpin (Provider Lead)
-          </h3>
-          <p className="text-xs text-zinc-400">
-            Tentukan provider utama yang merespons pertanyaan dan mengoordinasikan perintah. FreeLLMAPI tetap berfungsi sebagai sub-agent untuk memecah tugas kompleks.
-          </p>
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="space-y-1">
+            <h3 className="text-sm font-bold text-amber-300 flex items-center gap-2 drop-shadow-[0_0_6px_rgba(251,191,36,0.3)]">
+              <Layers className="w-4 h-4 text-amber-400" />
+              Mode Provider ZERO
+            </h3>
+            <p className="text-xs text-zinc-400">
+              {config.freeLlmApiEnabled
+                ? 'FreeLLMAPI menangani chat, brief, worker, dan auditor. Unlid tetap menjadi task leader satu kali per tugas.'
+                : 'NVIDIA NIM menangani chat, brief, worker, dan auditor. Unlid tetap menjadi task leader satu kali per tugas; pastikan key NVIDIA sudah tersimpan.'}
+              {' '}Tidak ada fallback lintas provider.
+            </p>
+          </div>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={config.freeLlmApiEnabled}
+            disabled={savingProviderMode || loadingConfig}
+            onClick={handleToggleFreeLlmApi}
+            className={`inline-flex shrink-0 items-center gap-2 rounded-xl border px-4 py-2 text-xs font-bold transition-colors disabled:cursor-wait disabled:opacity-50 ${
+              config.freeLlmApiEnabled
+                ? 'border-amber-500/50 bg-amber-500/15 text-amber-200 hover:bg-amber-500/25'
+                : 'border-emerald-500/50 bg-emerald-500/15 text-emerald-200 hover:bg-emerald-500/25'
+            }`}
+          >
+            {savingProviderMode && <RefreshCw className="h-3.5 w-3.5 animate-spin" />}
+            <span>FreeLLMAPI {config.freeLlmApiEnabled ? 'ON' : 'OFF'}</span>
+          </button>
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-1">
-          {/* Option 1: Unlid Lead */}
-          <button
-            type="button"
-            onClick={() => saveConfigPartial({ mode: 'unlid' }, 'Unlid.ai dipilih sebagai provider lead utama.')}
-            className={`p-4 rounded-xl text-left border transition-all cursor-pointer ${
-              isUnlidLead
-                ? 'bg-amber-500/20 border-amber-400 shadow-[0_0_20px_rgba(251,191,36,0.2)]'
-                : 'bg-zinc-950/70 border-zinc-800 hover:border-amber-500/40'
-            }`}
-          >
-            <div className="flex items-center justify-between mb-1.5">
-              <span className="text-sm font-bold text-amber-300">Unlid.ai Memimpin — Direkomendasikan</span>
-              {isUnlidLead && <CheckCircle2 className="w-4 h-4 text-amber-400" />}
-            </div>
-            <p className="text-xs text-zinc-300 leading-relaxed">
-              Model Unlid memimpin untuk kebebasan respon terbaik. Jika Unlid kehabisan kuota atau error, ZERO otomatis beralih ke <strong>Google Gemini</strong> sebagai fallback.
-            </p>
-            <div className="mt-2.5 pt-2 border-t border-amber-500/20 flex items-center gap-2 text-[11px] text-amber-300 font-mono">
-              <span>Lead: Unlid</span>
-              <ArrowRight className="w-3 h-3 text-zinc-500" />
-              <span>Fallback: Gemini</span>
-              <ArrowRight className="w-3 h-3 text-zinc-500" />
-              <span>Sub-agent: FreeLLMAPI</span>
-            </div>
-          </button>
-
-          {/* Option 2: Gemini Lead */}
-          <button
-            type="button"
-            onClick={() => saveConfigPartial({ mode: 'gemini' }, 'Google Gemini dipilih sebagai provider lead utama.')}
-            className={`p-4 rounded-xl text-left border transition-all cursor-pointer ${
-              !isUnlidLead
-                ? 'bg-amber-500/20 border-amber-400 shadow-[0_0_20px_rgba(251,191,36,0.2)]'
-                : 'bg-zinc-950/70 border-zinc-800 hover:border-amber-500/40'
-            }`}
-          >
-            <div className="flex items-center justify-between mb-1.5">
-              <span className="text-sm font-bold text-amber-300">Google Gemini Memimpin</span>
-              {!isUnlidLead && <CheckCircle2 className="w-4 h-4 text-amber-400" />}
-            </div>
-            <p className="text-xs text-zinc-300 leading-relaxed">
-              Google Gemini memimpin untuk analisis cepat dan grounding. Jika Gemini mengalami batas kuota, ZERO otomatis beralih ke <strong>Unlid.ai</strong> sebagai fallback.
-            </p>
-            <div className="mt-2.5 pt-2 border-t border-amber-500/20 flex items-center gap-2 text-[11px] text-amber-300 font-mono">
-              <span>Lead: Gemini</span>
-              <ArrowRight className="w-3 h-3 text-zinc-500" />
-              <span>Fallback: Unlid</span>
-              <ArrowRight className="w-3 h-3 text-zinc-500" />
-              <span>Sub-agent: FreeLLMAPI</span>
-            </div>
-          </button>
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-3 pt-1">
+          <div className="p-4 rounded-xl border bg-zinc-950/70 border-amber-500/30">
+            <strong className="text-sm text-amber-300">Percakapan — {config.freeLlmApiEnabled ? 'FreeLLMAPI' : 'NVIDIA NIM'}</strong>
+            <p className="mt-1.5 text-xs text-zinc-300 leading-relaxed">Chat dan voice memakai provider aktif; percakapan biasa tidak menghubungi Unlid atau Gemini.</p>
+          </div>
+          <div className="p-4 rounded-xl border bg-zinc-950/70 border-amber-500/30">
+            <strong className="text-sm text-amber-300">Task leader — Unlid</strong>
+            <p className="mt-1.5 text-xs text-zinc-300 leading-relaxed">Hanya dipanggil satu kali per tugas untuk menyusun delegasi dan kriteria audit.</p>
+          </div>
+          <div className="p-4 rounded-xl border bg-zinc-950/70 border-amber-500/30">
+            <strong className="text-sm text-amber-300">Eksekusi + audit — {config.freeLlmApiEnabled ? 'FreeLLMAPI' : 'NVIDIA NIM'}</strong>
+            <p className="mt-1.5 text-xs text-zinc-300 leading-relaxed">Worker memakai tool/skill aktif; auditor provider aktif menilai hasil. Kegagalan dilaporkan tanpa fallback provider.</p>
+          </div>
         </div>
       </div>
 
@@ -830,7 +834,7 @@ export function ProviderHub({ onConfigChanged, jobsCount = 0 }: ProviderHubProps
           <div>
             <div className="flex items-center gap-2.5">
               <h3 className="text-base font-bold text-white drop-shadow-[0_0_8px_rgba(251,191,36,0.3)]">
-                {isUnlidLead ? 'Unlid.ai — Model Utama' : 'Unlid.ai — Fallback'}
+                Unlid.ai — Task Leader
               </h3>
               {renderStatusBadge(testResults.unlid, hasKeys.unlid)}
             </div>
@@ -1025,7 +1029,7 @@ export function ProviderHub({ onConfigChanged, jobsCount = 0 }: ProviderHubProps
           <div>
             <div className="flex items-center gap-2.5">
               <h3 className="text-base font-bold text-white drop-shadow-[0_0_8px_rgba(251,191,36,0.3)]">
-                {isUnlidLead ? 'Google Gemini — Fallback' : 'Google Gemini — Model Utama'}
+                Google Gemini — Tes & Fitur Khusus
               </h3>
               {renderStatusBadge(testResults.gemini, hasKeys.gemini)}
             </div>
@@ -1111,7 +1115,7 @@ export function ProviderHub({ onConfigChanged, jobsCount = 0 }: ProviderHubProps
 
           <div className="p-3 rounded-lg bg-zinc-900/90 border border-amber-500/20 text-[11px] text-zinc-300 space-y-1">
             <p>
-              <strong>Penjelasan konfigurasi:</strong> API key Google AI Studio yang Anda simpan di sini digunakan langsung oleh ZERO saat mode Gemini memimpin atau saat Unlid fallback.
+              <strong>Penjelasan konfigurasi:</strong> API key Google AI Studio digunakan untuk tes koneksi Gemini dan fitur khusus ZERO yang memang memerlukannya. Key ini tidak dipakai sebagai fallback percakapan atau tugas.
             </p>
             <p className="text-zinc-400">
               Jika Anda juga memasang key Google di aplikasi FreeLLMAPI, itu adalah pengaturan upstream terpisah untuk server FreeLLMAPI, bukan key untuk kartu ini.
@@ -1169,16 +1173,120 @@ export function ProviderHub({ onConfigChanged, jobsCount = 0 }: ProviderHubProps
         </div>
       </div>
 
-      {/* SECTION D: Kartu FreeLLMAPI */}
+      {/* SECTION D: Kartu NVIDIA Build */}
+      <div className="p-5 rounded-2xl bg-zinc-900/80 border border-emerald-500/30 space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-emerald-500/20 pb-3">
+          <div>
+            <div className="flex items-center gap-2.5">
+              <h3 className="text-base font-bold text-white">NVIDIA Build — Nemotron 3.5 Lightning</h3>
+              {renderStatusBadge(testResults.nvidia, hasKeys.nvidia)}
+            </div>
+            <p className="text-xs text-zinc-400 mt-0.5">
+              Hosted API NVIDIA; request uji mengirim satu pesan singkat dan memakai kuota trial.
+            </p>
+          </div>
+          <button
+            type="button"
+            disabled={testingProvider === 'nvidia' || !hasKeys.nvidia}
+            onClick={() => handleTestProvider('nvidia')}
+            className="px-3.5 py-1.5 rounded-xl text-xs font-semibold border border-emerald-500/40 text-emerald-300 hover:bg-emerald-500/15 transition-colors flex items-center gap-1.5 disabled:opacity-40 cursor-pointer"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${testingProvider === 'nvidia' ? 'animate-spin' : ''}`} />
+            <span>{testingProvider === 'nvidia' ? 'Menguji...' : 'Tes Koneksi NVIDIA'}</span>
+          </button>
+        </div>
+
+        {testResults.nvidia && (
+          <div className={`p-3.5 rounded-xl text-xs space-y-1.5 border ${
+            testResults.nvidia.status === 'online'
+              ? 'bg-emerald-950/80 border-emerald-500/50 text-emerald-200'
+              : 'bg-rose-950/80 border-rose-500/50 text-rose-200'
+          }`}>
+            <div className="font-semibold flex items-center gap-1.5">
+              {testResults.nvidia.status === 'online'
+                ? <CheckCircle2 className="w-4 h-4 text-emerald-400" />
+                : <AlertTriangle className="w-4 h-4 text-rose-400" />}
+              <span>Hasil Tes NVIDIA: {testResults.nvidia.message}</span>
+            </div>
+            {testResults.nvidia.guidance && <p className="text-zinc-200 pl-5 leading-relaxed">{testResults.nvidia.guidance}</p>}
+            {testResults.nvidia.sample && <div className="text-[11px] font-mono text-zinc-300 pl-5">Respon server: "{testResults.nvidia.sample}"</div>}
+          </div>
+        )}
+
+        <div className="space-y-3 p-4 rounded-xl bg-zinc-950/80 border border-emerald-500/20">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-bold text-emerald-300">API Key NVIDIA Build</span>
+            <span className="text-xs text-zinc-400 font-mono">
+              Status: {hasKeys.nvidia ? <strong className="text-emerald-400">Tersimpan</strong> : <span className="text-amber-400">Belum diatur</span>}
+            </span>
+          </div>
+          <div className="relative">
+            <input
+              id="nvidia-key-input"
+              type={showKey.nvidia ? 'text' : 'password'}
+              autoComplete="new-password"
+              value={keyInputs.nvidia}
+              onChange={(e) => setKeyInputs(prev => ({ ...prev, nvidia: e.target.value }))}
+              placeholder={hasKeys.nvidia ? 'Key tersimpan; tempel key baru untuk mengganti' : 'Tempel API key NVIDIA Build yang baru'}
+              className="w-full bg-zinc-900 border border-emerald-500/30 rounded-xl pl-3.5 pr-10 py-2 text-xs font-mono text-emerald-200 focus:outline-none focus:border-emerald-400 focus:ring-1 focus:ring-emerald-400"
+            />
+            <button
+              type="button"
+              onClick={() => setShowKey(prev => ({ ...prev, nvidia: !prev.nvidia }))}
+              className="absolute right-3 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-white cursor-pointer"
+              aria-label={showKey.nvidia ? 'Sembunyikan key' : 'Tampilkan key sementara'}
+            >
+              {showKey.nvidia ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+            </button>
+          </div>
+          <p className="text-[11px] text-zinc-400 leading-relaxed">
+            Key disimpan terenkripsi di ZERO. Model ini baru ditambahkan untuk tes koneksi; percakapan dan worker ZERO tetap memakai routing yang sudah dikonfigurasi.
+          </p>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={savingKey === 'nvidia' || !keyInputs.nvidia.trim()}
+              onClick={() => handleSaveApiKey('nvidia')}
+              className="px-4 py-2 rounded-xl text-xs font-bold bg-gradient-to-r from-emerald-400 to-green-500 text-zinc-950 hover:from-emerald-300 hover:to-green-400 transition-all disabled:opacity-40 flex items-center gap-1.5 cursor-pointer"
+            >
+              {savingKey === 'nvidia' ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : saveKeySuccess.nvidia ? <Check className="w-3.5 h-3.5" /> : <Key className="w-3.5 h-3.5" />}
+              <span>{savingKey === 'nvidia' ? 'Menyimpan...' : saveKeySuccess.nvidia ? 'Tersimpan' : 'Simpan Key NVIDIA'}</span>
+            </button>
+            {hasKeys.nvidia && (
+              <button
+                type="button"
+                onClick={() => setDeleteModal({ isOpen: true, provider: 'nvidia', providerName: 'NVIDIA Build' })}
+                className="px-3 py-2 rounded-xl text-xs font-medium bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 border border-rose-500/40 transition-colors flex items-center gap-1.5 cursor-pointer"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>Hapus Key NVIDIA</span>
+              </button>
+            )}
+            <a
+              href="https://build.nvidia.com/nvidia/nemotron-3.5-lightning-30b-a3b"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1 text-xs text-emerald-300 hover:underline"
+            >
+              Buka halaman model NVIDIA <ExternalLink className="w-3.5 h-3.5" />
+            </a>
+          </div>
+        </div>
+      </div>
+
+      {/* SECTION E: Kartu FreeLLMAPI */}
       <div className="p-5 rounded-2xl bg-zinc-900/80 border border-amber-500/30 space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-amber-500/20 pb-3">
           <div>
             <div className="flex items-center gap-2.5">
-              <h3 className="text-base font-bold text-white drop-shadow-[0_0_8px_rgba(251,191,36,0.3)]">FreeLLMAPI — Sub-Agent</h3>
+              <h3 className="text-base font-bold text-white drop-shadow-[0_0_8px_rgba(251,191,36,0.3)]">FreeLLMAPI — Percakapan, Worker & Auditor</h3>
               {renderStatusBadge(testResults.freellmapi, hasKeys.freellmapi)}
             </div>
             <p className="text-xs text-zinc-400 mt-0.5">
-              Digunakan khusus sebagai sub-agent untuk membagi dan memproses subtask dari prompt majemuk. FreeLLMAPI bukan fallback jawaban akhir.
+              {config.freeLlmApiEnabled
+                ? 'Menangani percakapan langsung, mengompilasi task, menjalankan worker, dan mengaudit hasil.'
+                : 'Tersimpan sebagai provider cadangan manual; mode aktif saat ini menggunakan NVIDIA NIM.'}
+              {' '}Tidak ada fallback lintas provider.
             </p>
           </div>
 
@@ -1420,13 +1528,13 @@ export function ProviderHub({ onConfigChanged, jobsCount = 0 }: ProviderHubProps
           </div>
         </div>
 
-        {/* Model Sub-Agent per Kategori */}
+        {/* Worker model per category */}
         <div className="p-4 rounded-xl bg-zinc-950/80 border border-amber-500/20 space-y-3">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
             <div>
-              <span className="text-xs font-bold text-amber-300 block">Model Sub-Agent per Kategori Tugas</span>
+              <span className="text-xs font-bold text-amber-300 block">Model Worker per Kategori Tugas</span>
               <p className="text-[11px] text-zinc-400">
-                Tentukan nama model yang dipanggil FreeLLMAPI untuk masing-masing kategori tugas saat subtask didelegasikan.
+                Tentukan model FreeLLMAPI yang dipakai worker untuk masing-masing kategori tugas.
               </p>
             </div>
 
@@ -1447,7 +1555,7 @@ export function ProviderHub({ onConfigChanged, jobsCount = 0 }: ProviderHubProps
                   <span>Model Tersimpan!</span>
                 </>
               ) : (
-                <span>Simpan Model Sub-Agent</span>
+                  <span>Simpan Model Worker</span>
               )}
             </button>
           </div>

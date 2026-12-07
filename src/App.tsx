@@ -155,20 +155,18 @@ export default function App() {
 
   // FreeLLMAPI & AI Provider Router State
   const [providerConfig, setProviderConfig] = useState<{
-    mode: 'gemini' | 'unlid';
+    freeLlmApiEnabled: boolean;
     autoRouting: boolean;
     unlidBaseUrl: string;
     freellmApiUrl: string;
     unlidModel: string;
-    freeLlmSubAgentsEnabled: boolean;
     topModels: Record<string, { gemini: string; freellmapi: string; agent: string; label: string; rankReason?: string }>;
   }>({
-    mode: 'unlid',
+    freeLlmApiEnabled: true,
     autoRouting: true,
     unlidBaseUrl: 'https://api.unlid.ai/v1',
     freellmApiUrl: 'http://localhost:3001/v1',
     unlidModel: 'glm-5.3-flash-uncensored',
-    freeLlmSubAgentsEnabled: true,
     topModels: {}
   });
   const [providerKeyStatus, setProviderKeyStatus] = useState({
@@ -1107,8 +1105,10 @@ export default function App() {
           {/* Sidebar Footer Status */}
           <div className="p-3.5 rounded-xl bg-zinc-900/90 border border-amber-500/20 space-y-2">
             <div className="flex items-center justify-between text-[11px] font-mono">
-              <span className="text-zinc-400">Lead Provider</span>
-              <span className="text-amber-400 font-bold uppercase">{providerConfig.mode}</span>
+              <span className="text-zinc-400">Percakapan AI</span>
+              <span className="text-amber-400 font-bold uppercase">
+                {providerConfig.freeLlmApiEnabled ? 'FreeLLMAPI' : 'NVIDIA NIM'}
+              </span>
             </div>
             <div className="flex items-center justify-between text-[11px] font-mono">
               <span className="text-zinc-400">Core Status</span>
@@ -2530,43 +2530,49 @@ export default function App() {
                   <Zap className="w-5 h-5 text-amber-400" />
                 </div>
                 <div>
-                  <h3 className="text-base font-bold text-white">Hierarki AI di ZERO: Lead, Fallback, dan Sub-agent</h3>
-                  <p className="text-xs text-slate-400">Bagaimana ZERO memilih AI dan menjaga aplikasi tetap jalan tanpa gangguan</p>
+                  <h3 className="text-base font-bold text-white">Alur AI di ZERO</h3>
+                  <p className="text-xs text-slate-400">
+                    Percakapan, worker, dan audit memakai {providerConfig.freeLlmApiEnabled ? 'FreeLLMAPI' : 'NVIDIA NIM'}; Unlid memimpin task satu kali tanpa provider fallback.
+                  </p>
                 </div>
               </div>
 
               <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs">
                 <div className="p-4 rounded-xl bg-slate-950/80 border border-amber-500/30 space-y-2">
                   <div className="flex items-center justify-between">
-                    <span className="font-bold text-amber-300">1. Unlid.ai (Model Utama)</span>
-                    <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-amber-500/20 text-amber-300">LEAD DEFAULT</span>
+                    <span className="font-bold text-amber-300">1. {providerConfig.freeLlmApiEnabled ? 'FreeLLMAPI' : 'NVIDIA NIM'}</span>
+                    <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-amber-500/20 text-amber-300">CHAT + WORKER + AUDIT</span>
                   </div>
                   <p className="text-slate-300 text-[11px] leading-relaxed">
-                    Provider utama pilihan dengan model uncensored (<code className="text-amber-400">glm-5.3-flash-uncensored</code>). Berperan sebagai jenderal yang menganalisis prompt dan menyusun jawaban.
+                    Menjawab percakapan biasa, mengompilasi brief task, menjalankan worker, dan mengaudit hasil.
                   </p>
-                  <p className="text-[10px] text-slate-500">API Key berformat token akun Unlid.ai.</p>
+                  <p className="text-[10px] text-slate-500">
+                    {providerConfig.freeLlmApiEnabled
+                      ? 'Memakai endpoint dan Unified API Key FreeLLMAPI.'
+                      : 'Memakai model Nemotron hosted dan API key NVIDIA Build.'}
+                  </p>
                 </div>
 
                 <div className="p-4 rounded-xl bg-slate-950/80 border border-amber-500/30 space-y-2">
                   <div className="flex items-center justify-between">
-                    <span className="font-bold text-amber-300">2. Google Gemini (Cadangan)</span>
-                    <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-amber-500/20 text-amber-300">FALLBACK OTOMATIS</span>
+                    <span className="font-bold text-amber-300">2. Unlid.ai (Task Leader)</span>
+                    <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-amber-500/20 text-amber-300">MAKS. 1X / TASK</span>
                   </div>
                   <p className="text-slate-300 text-[11px] leading-relaxed">
-                    Jika saldo atau batas token Unlid habis, ZERO secara otomatis beralih ke Gemini tanpa menghentikan percakapan Anda. Anda juga bisa menukar Gemini menjadi Lead jika diinginkan.
+                    Menentukan pembagian worker dan kriteria audit satu kali per task; tidak menangani percakapan biasa.
                   </p>
-                  <p className="text-[10px] text-slate-500">API Key gratis dari Google AI Studio.</p>
+                  <p className="text-[10px] text-slate-500">API Key akun Unlid.ai.</p>
                 </div>
 
                 <div className="p-4 rounded-xl bg-slate-950/80 border border-purple-500/30 space-y-2">
                   <div className="flex items-center justify-between">
-                    <span className="font-bold text-purple-300">3. FreeLLMAPI (Sub-agent)</span>
-                    <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-purple-500/20 text-purple-300">SUBTASK ONLY</span>
+                    <span className="font-bold text-purple-300">3. Google Gemini</span>
+                    <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-purple-500/20 text-purple-300">TES / FITUR KHUSUS</span>
                   </div>
                   <p className="text-slate-300 text-[11px] leading-relaxed">
-                    Hanya dipanggil untuk mengeksekusi subtask pecahan dalam permintaan majemuk. FreeLLMAPI bukan pengganti jawaban akhir dan tidak pernah menjadi fallback Unlid/Gemini.
+                    Tidak dipakai sebagai fallback percakapan atau task. Key dapat digunakan untuk menguji koneksi dan fitur ZERO yang memang memanggil Gemini.
                   </p>
-                  <p className="text-[10px] text-slate-500">Menerima Unified API Key FreeLLMAPI (<code className="text-purple-300">freellmapi-...</code>).</p>
+                  <p className="text-[10px] text-slate-500">API Key dari Google AI Studio.</p>
                 </div>
               </div>
             </div>

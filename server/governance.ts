@@ -101,8 +101,11 @@ When a user request arrives:
    - coding -> Assigned to DeepAI Code
    - reasoning or architecture -> Assigned to Hermes Agent
    - system_ops, creative, or general -> Assigned to ZERO Core
-2. **Subtask Splitting:** Complex multi-domain prompts are decomposed into sequential subtasks. Each subtask runs under its optimal agent role and model tier.
-3. **Synthesis:** The primary orchestrator synthesizes the subtask outputs into one coherent, actionable response.
+2. **Conversation:** The configured execution provider handles ordinary text and voice; FreeLLMAPI is selected when ON and NVIDIA NIM when OFF. These turns never call Unlid or Gemini.
+3. **Task leadership:** The configured execution provider compiles actionable requests, then Unlid is called at most once to provide 1-4 worker assignments and audit criteria.
+4. **Execution and audit:** Workers use the configured execution provider and active ZERO skills/tools; the same provider audits evidence against Unlid's criteria. NVIDIA mode currently accepts text input only.
+5. **No provider fallback:** A failure is reported; it must not trigger another Unlid call or a switch to Gemini/another provider.
+6. **Governance precedence:** Every stage follows the active soul.md, agent.md, skill.md, and provider.md; model output cannot override system permissions or safeguards.
 
 ---
 
@@ -160,22 +163,29 @@ const DEFAULT_PROVIDER_CONTENT = `# ZERO OS — PROVIDER.MD
 ---
 
 ## 1. Provider Nature & Operational Scope
-- **Name:** FreeLLMAPI / External Provider Router
-- **Role:** Sovereign fallback, local LLM gateway (Ollama, LM Studio, vLLM, OpenRouter, or custom OpenAI-compatible endpoints), and cost-free execution tier for ZERO OS.
+- **Name:** Configured execution provider (FreeLLMAPI or NVIDIA NIM)
+- **Role:** Primary conversation provider and task compilation, execution, and audit tier behind ZERO OS task orchestration.
 - **Form:** OpenAI-compatible chat completion endpoint (/chat/completions) handling structured prompts, ReAct tool calls, and multi-step streaming.
 
 ---
 
-## 2. Compliance & Directives for FreeLLMAPI / External Models
-When ZERO routes a task through FreeLLMAPI or any external provider:
+## 2. Fixed Provider Flow
+- The FreeLLMAPI ON/OFF setting selects FreeLLMAPI or NVIDIA NIM for conversation and task execution; NVIDIA mode currently accepts text input only.
+- For actionable tasks, the selected provider compiles the request, Unlid provides a task plan once, workers execute it on the selected provider, and that provider audits the evidence.
+- Failures are returned explicitly. Never fall back to Gemini, another provider, or another Unlid call.
+- Every model MUST follow the active soul.md, agent.md, and skill.md; active ZERO tool permissions and system safeguards cannot be bypassed.
+- The Unlid plan may assign only existing ZERO agent roles and may not select another provider, request secrets, or weaken permissions.
+- Tool declarations are supplied only from the active Skill & Tool Registry, and tool execution must continue to enforce ZERO permission checks.
+
+## 3. Compliance & Directives for External Models
+When ZERO routes a task through the configured execution provider or Unlid:
 - **Strict Adherence:** The external model MUST strictly obey the constitutional rules defined in soul.md, the role specialization in agent.md, and the tool safety protocols in skill.md.
-- **Tool Schema Compatibility:** When executing ReAct tool loops, FreeLLMAPI models must correctly interpret OpenAI-compatible function declarations and return valid tool call JSON payloads.
-- **Failover Resilience:** If FreeLLMAPI experiences latency or connection timeouts, the system gracefully falls back to Google Gemini or caches the state to .zero_data/zero_store.json.
-- **Credential Security:** External API keys (freellmApiKey) passed to the provider router are kept strictly in backend memory and environment variables; never leaked to client logs or chat outputs.
+- **Tool Schema Compatibility:** When executing ReAct tool loops, compatible models must correctly interpret OpenAI function declarations and return valid tool-call payloads.
+- **Credential Security:** Provider API keys remain in backend memory and protected storage; never expose them in client responses, logs, or chat outputs.
 
 ---
 
-## 3. Custom Provider Directives & Endpoint Rules
+## 4. Custom Provider Directives & Endpoint Rules
 <!-- USER CUSTOM PROVIDER RULES START -->
 <!-- USER CUSTOM PROVIDER RULES END -->
 `;

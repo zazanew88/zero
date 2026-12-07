@@ -9,8 +9,8 @@
 <p align="center">
   <img src="https://img.shields.io/badge/Avatar-3D_Anime_Physics-cyan" alt="Avatar" />
   <img src="https://img.shields.io/badge/Desktop-Tauri_v2_Overlay-blue" alt="Tauri" />
-  <img src="https://img.shields.io/badge/AI-Unlid_+_Gemini-purple" alt="AI providers" />
-  <img src="https://img.shields.io/badge/Sub--Agents-FreeLLMAPI-emerald" alt="FreeLLMAPI sub-agents" />
+  <img src="https://img.shields.io/badge/AI-FreeLLMAPI_+_Unlid-purple" alt="AI providers" />
+  <img src="https://img.shields.io/badge/Workers-FreeLLMAPI-emerald" alt="FreeLLMAPI workers" />
   <img src="https://img.shields.io/badge/Platform-Windows_10%2F11-blue" alt="Windows" />
 </p>
 
@@ -20,12 +20,15 @@
 
 **ZERO OS** adalah asisten laptop pribadi generasi baru yang menggabungkan kemampuan eksekusi sistem lokal (file workspace, terminal script, volume master) dengan **avatar robot anime interaktif (ZERO)** yang dapat terbang bebas di atas layar desktop Windows Anda secara *borderless*, transparan, dan *always-on-top* dengan *selective click-through*.
 
-Didukung oleh arsitektur AI multi-agen dengan **Automatic Failover Router**:
-- **Unlid.ai sebagai provider utama**: Default model `glm-5.3-flash-uncensored`; endpoint dan model dapat diatur di panel AI Router.
-- **Google Gemini sebagai fallback**: Dapat dipilih sebagai provider utama; Unlid menjadi fallback kedua. Masing-masing provider memakai API key tersendiri.
-- **Hermes Agent ZERO**: Perencanaan tugas multi-langkah melalui provider yang dikonfigurasi di ZERO. Ini bukan jaminan request memakai model atau daemon Hermes eksternal.
+Didukung arsitektur AI multi-agen dengan routing peran yang tetap:
+- **FreeLLMAPI ON (default)**: Menangani percakapan teks, voice, gambar yang didukung upstream, worker, dan auditor tanpa memanggil Unlid atau Gemini untuk percakapan biasa.
+- **FreeLLMAPI OFF**: Mengalihkan chat teks, compiler brief, worker, dan auditor ke NVIDIA Build / Nemotron hosted. Input gambar belum didukung pada mode ini; tidak ada fallback provider otomatis.
+- **Unlid.ai sebagai task leader**: Dipanggil maksimal satu kali per tugas untuk menyusun rencana worker dan kriteria audit; model default `glm-5.3-flash-uncensored`.
+- **Provider eksekusi untuk worker dan auditor**: Worker menjalankan tugas dengan skill/tool ZERO yang aktif; provider aktif mengaudit bukti dan menyusun jawaban akhir. Kegagalan tidak memicu fallback provider.
+- **Google Gemini**: Tersedia untuk tes koneksi dan fitur khusus yang memang memerlukannya, bukan sebagai fallback chat atau task.
+- **Hermes Agent ZERO**: Peran reasoning dan arsitektur yang diterapkan melalui provider yang ditugaskan ZERO. Ini bukan jaminan request memakai model atau daemon Hermes eksternal.
 - **DeepAI Code (`deepai.org/chat/ai-code` / Qwen 2.5 Coder)**: Pembuatan kode presisi, debugging instan, dan refactoring lintas bahasa pemrograman.
-- **FreeLLMAPI Sub-Agent ([tashfeenahmed/freellmapi](https://github.com/tashfeenahmed/freellmapi))**: Menjalankan subtask pada pekerjaan majemuk; provider utama ZERO menyintesis jawaban akhir. Jika sub-agent gagal, ZERO mencoba mengerjakan subtask melalui provider utama/fallback.
+- **FreeLLMAPI ([tashfeenahmed/freellmapi](https://github.com/tashfeenahmed/freellmapi))**: Menangani percakapan sekaligus worker dan auditor untuk pekerjaan yang didelegasikan.
 
 ---
 
@@ -62,17 +65,17 @@ Didukung oleh arsitektur AI multi-agen dengan **Automatic Failover Router**:
 - **Audio & Telemetry Control:** Pengaturan master volume suara, gain mic, muting, serta monitor alokasi RAM dan penggunaan CPU.
 - **Granular Security Permissions:** Panel kendali izin untuk Mikrofon, File System, Terminal Execution, dan Jaringan.
 
-### 4. 🛡️ FreeLLMAPI Integration & Provider Fallback
+### 4. 🛡️ FreeLLMAPI Integration & Task Routing
 - ZERO mengirim request ke router OpenAI-compatible [FreeLLMAPI](https://github.com/tashfeenahmed/freellmapi). Jumlah model, provider aktif, kuota, dan ketersediaan berubah mengikuti upstream FreeLLMAPI dan kebijakan masing-masing provider.
-- **Automatic Fallback:** Pada kondisi provider yang didukung oleh routing ZERO, request dapat dialihkan ke FreeLLMAPI. Fallback tetap bergantung pada endpoint, Unified API Key, model, dan kuota provider yang valid.
-- **Model Mapping & Virtual Routing Cerdas:**
-  - `ZERO Core`: `gemini-4-hydrogen` -> `auto` (Smart Fallback Chain)
-  - `Hermes Agent ZERO`: menggunakan routing/model provider ZERO; bukan provider Hermes Bridge.
-  - `DeepAI Code`: `gemini-4-hydrogen` -> `qwen/qwen-2.5-coder-32b-instruct` (otomatis fallback ke `auto`)
+- **Conversation Routing:** Chat, voice, dan image conversation menggunakan FreeLLMAPI langsung.
+- **Task Routing:** FreeLLMAPI menyusun brief; Unlid dipanggil maksimal satu kali untuk rencana worker dan kriteria audit; worker serta auditor memakai FreeLLMAPI. Kegagalan dilaporkan tanpa beralih ke provider lain.
+- **Model Mapping:** Model FreeLLMAPI dapat dikonfigurasi per kategori (`coding`, `reasoning`, `system_ops`, `creative`, `general`); worker yang gagal model spesifik dapat mencoba virtual model `auto` pada provider FreeLLMAPI yang sama.
+- **Gemini:** Tersedia untuk tes koneksi dan fitur khusus. Bukan fallback percakapan atau task.
+- **Hermes Agent ZERO:** Peran reasoning dan arsitektur yang diterapkan melalui provider yang ditugaskan ZERO; bukan provider Hermes Bridge.
 - **Provider Attribution Badge:** Setiap respon asisten menampilkan badge sumber perutean (`via Google Gemini` atau `via FreeLLMAPI`) beserta info Agent & Top Model.
 
 ### 5. 🧠 Auto-Orchestrator, Job Handler & Komunikasi Suara Dua Arah
-- **Auto-Set Model Agent & Task Splitting:** Mengklasifikasikan intent prompt secara otomatis (`coding`, `reasoning`, `system_ops`, `creative`, `general`), memecah perintah majemuk multi-langkah, dan menetapkan agen (`ZERO Core`, `Hermes Agent`, `DeepAI Code`) beserta **Top Model** terbaik.
+- **Auto-Set Model Agent & Task Routing:** Menjaga percakapan tetap di FreeLLMAPI; mengklasifikasikan task (`coding`, `reasoning`, `system_ops`, `creative`, `general`), meminta rencana Unlid satu kali, lalu menjalankan worker dan audit FreeLLMAPI.
 - **Live Job Handler:** Melacak setiap eksekusi (`JOB-*`) lengkap dengan status, pembagian subtugas, model yang dipakai, dan latensi di tab Permissions & AI Router.
 - **Two-Way Voice (STT + TTS):** Mendukung perintah desktop lokal dan percakapan AI berkelanjutan. Wake phrase desktop memakai model Whisper multibahasa lokal; Web Speech dapat dipakai pada browser yang mendukungnya. TTS memilih suara Windows berbahasa Indonesia jika tersedia, lalu memakai suara Windows default sebagai fallback.
 - **ZERO ONLINE Wake:** Task per-user menjaga listener mikrofon aktif setelah login. Ucapkan “ZERO ONLINE” untuk membuka/menampilkan ZERO; audio ditranskripsi lokal dan teks perintah dikirim ke provider ZERO yang dikonfigurasi.
@@ -88,7 +91,7 @@ Didukung oleh arsitektur AI multi-agen dengan **Automatic Failover Router**:
 - **Autonomous ReAct Tool-Calling Engine:** Loop eksekusi multi-langkah mandiri (hingga 6 langkah) dengan dukungan native Gemini `FunctionDeclaration` maupun OpenAI `tools` di FreeLLMAPI, lengkap dengan **Execution Step Trace** yang dapat diperluas di Command Center.
 - **Persistent Cross-Channel Long-Term Memory:** Menyimpan preferensi pengguna, fakta proyek, catatan tugas, dan kontak secara persisten (`.zero_data/zero_store.json`) dengan pencarian vektor `gemini-embedding-2` + *lexical fallback*, lalu otomatis disuntikkan ke sesi Desktop, Voice, Telegram, WhatsApp, dan Scheduler.
 - **Proactive Task Scheduler:** Jadwalkan tugas berulang dengan interval menit, target agen pilihan, log eksekusi historis, dan pengiriman laporan otomatis ke Telegram atau WhatsApp.
-- **Multimodal Vision & Screenshot Analysis:** Paste (`Ctrl+V`) atau unggah gambar (`PNG`, `JPEG`, `WEBP`) di Command Center — atau kirim foto langsung lewat Telegram — untuk dianalisis secara visual menggunakan `gemini-4-hydrogen` / FreeLLMAPI Vision.
+- **Multimodal Vision & Screenshot Analysis:** Paste (`Ctrl+V`) atau unggah gambar (`PNG`, `JPEG`, `WEBP`) di Command Center — atau kirim foto langsung lewat Telegram — untuk dianalisis secara visual menggunakan `gemini-flash-latest` / FreeLLMAPI Vision.
 - **Modular Skill Registry & Live Web Grounding:** Aktif/nonaktifkan modul skill secara granular (`workspace_files`, `safe_terminal`, `long_term_memory`, `web_search_grounding`, `url_inspector`, `channel_dispatch`) dengan proteksi SSRF untuk pembacaan URL publik dan sitasi Google Search grounding.
 
 ---
@@ -130,10 +133,11 @@ Provider, endpoint, model utama, key, dan model FreeLLMAPI per kategori dapat di
 - `FREELLMAPI_BASE_URL`:
   - Server / Docker (default): `http://localhost:3001/v1`
   - Windows Desktop App (Microsoft Store): `http://127.0.0.1:31415/v1`
-- `UNLID_API_KEY`, `GEMINI_API_KEY`, `FREELLMAPI_API_KEY`: variabel key lama/deployment. Saat startup, key yang tersedia dimigrasikan ke protected storage; di Windows, penyimpanan memakai DPAPI. Untuk FreeLLMAPI, gunakan **Unified API Key** dari halaman **Keys** FreeLLMAPI. Pengaturan lewat UI disarankan.
-- `FREELLMAPI_MODEL` bukan konfigurasi model utama ZERO. FreeLLMAPI hanya menjadi sub-agent; model sub-agent dipilih per kategori di UI.
+- `UNLID_API_KEY`, `GEMINI_API_KEY`, `FREELLMAPI_API_KEY`, `NVIDIA_API_KEY`: variabel key lama/deployment. Saat startup, key yang tersedia dimigrasikan ke protected storage; di Windows, penyimpanan memakai DPAPI. Untuk FreeLLMAPI, gunakan **Unified API Key** dari halaman **Keys** FreeLLMAPI. Pengaturan lewat UI disarankan.
+- Sakelar **FreeLLMAPI ON/OFF** berada di panel provider. OFF membutuhkan NVIDIA API key yang valid; NVIDIA memakai `nvidia/nemotron-3.5-lightning-30b-a3b`.
+- `FREELLMAPI_MODEL` bukan konfigurasi model utama ZERO. Model percakapan dan worker FreeLLMAPI dipilih per kategori di UI.
 
-**Pemisahan key FreeLLMAPI:** key Google/Groq/provider lain dimasukkan ke halaman **Keys** di aplikasi FreeLLMAPI. Setelah itu salin **Unified API Key** FreeLLMAPI (`freellmapi-…`) dari header halaman Keys atau menu tray **Copy Key**, lalu simpan hanya pada kartu **FreeLLMAPI · Sub-agent** di ZERO. Jangan masukkan key Google langsung ke kartu FreeLLMAPI di ZERO.
+**Pemisahan key FreeLLMAPI:** key Google/Groq/provider lain dimasukkan ke halaman **Keys** di aplikasi FreeLLMAPI. Setelah itu salin **Unified API Key** FreeLLMAPI (`freellmapi-…`) dari header halaman Keys atau menu tray **Copy Key**, lalu simpan hanya pada kartu **FreeLLMAPI** di ZERO. Jangan masukkan key Google langsung ke kartu FreeLLMAPI di ZERO.
 
 ### 4. (Rekomendasi) Menjalankan FreeLLMAPI Router Lokal
 FreeLLMAPI dapat merutekan request ke provider/model yang dikonfigurasi. Setiap provider dapat memiliki kuota, batas rate, dan ketersediaan tersendiri; agregasi router tidak menjamin kuota tanpa batas.

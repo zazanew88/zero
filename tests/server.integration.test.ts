@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import { spawn, ChildProcess } from 'node:child_process';
+import { createServer } from 'node:http';
 import fs from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
@@ -48,7 +49,7 @@ async function waitForServer(): Promise<void> {
   throw new Error(`ZERO integration server did not become ready within 20 seconds.\n${serverOutput}`);
 }
 
-function launchServer(port: number): ChildProcess {
+function launchServer(port: number, mockProviderBaseUrl?: string): ChildProcess {
   serverOutput = '';
   const child = spawn(process.execPath, ['--import', pathToFileURL(tsxLoader).href, baseUrlForServer], {
     cwd: tempDir,
@@ -56,8 +57,10 @@ function launchServer(port: number): ChildProcess {
       ...process.env,
       NODE_ENV: 'production',
       ZERO_DESKTOP: '1',
-      UNLID_BASE_URL: 'https://api.unlid.ai/v1',
+      UNLID_BASE_URL: mockProviderBaseUrl || 'https://api.unlid.ai/v1',
+      FREELLMAPI_BASE_URL: mockProviderBaseUrl || 'http://localhost:3001/v1',
       UNLID_MODEL: 'glm-5.3-flash-uncensored',
+      NVIDIA_API_KEY: '',
       ZERO_API_PORT: String(port)
     },
     stdio: ['ignore', 'pipe', 'pipe'],
@@ -115,6 +118,58 @@ async function readPersistedStore(): Promise<Record<string, any>> {
 test('HTTP server enforces Core auth and durably accepts authenticated channel webhooks', async (t) => {
   const port = await findAvailablePort();
   baseUrl = `http://127.0.0.1:${port}`;
+  let mockTaskMode = false;
+  let mockRejectProviderAuth = false;
+  let mockFailNextFreeRequest = false;
+  let freeTaskRequestCount = 0;
+  const providerCalls: Array<{ provider: 'unlid' | 'freellmapi'; model: string }> = [];
+  const mockProvider = createServer((request, response) => {
+    let requestBody = '';
+    request.setEncoding('utf8');
+    request.on('data', (chunk) => { requestBody += chunk; });
+    request.on('end', () => {
+      const payload = JSON.parse(requestBody) as { model?: string };
+      const isUnlid = request.headers.authorization?.includes('integration-unlid-key') ?? false;
+      const provider = isUnlid ? 'unlid' : 'freellmapi';
+      providerCalls.push({ provider, model: payload.model || '' });
+      if (!isUnlid && mockFailNextFreeRequest) {
+        mockFailNextFreeRequest = false;
+        response.writeHead(503, { 'Content-Type': 'application/json' });
+        response.end(JSON.stringify({ error: { message: 'mock FreeLLMAPI unavailable' } }));
+        return;
+      }
+      if (mockRejectProviderAuth) {
+        response.writeHead(401, { 'Content-Type': 'application/json' });
+        response.end(JSON.stringify({ error: { message: 'invalid integration test key' } }));
+        return;
+      }
+      let content: string;
+      if (isUnlid) {
+        content = JSON.stringify({
+          tasks: [{ task: 'Periksa status server dan laporkan hasil terverifikasi.', category: 'system_ops', agent: 'ZERO Core' }],
+          auditCriteria: ['Jawaban menyebut hasil yang benar-benar diverifikasi']
+        });
+      } else if (!mockTaskMode) {
+        content = 'Halo! Saya siap membantu.';
+      } else {
+        const stage = freeTaskRequestCount++;
+        content = stage === 0
+          ? 'Periksa status server dan laporkan hasil terverifikasi.'
+          : stage === 1
+            ? 'Status server sudah diperiksa; endpoint merespons normal.'
+            : 'Server merespons normal berdasarkan hasil worker yang tersedia.';
+      }
+      response.writeHead(200, { 'Content-Type': 'application/json' });
+      response.end(JSON.stringify({ choices: [{ message: { content } }] }));
+    });
+  });
+  await new Promise<void>((resolve, reject) => {
+    mockProvider.once('error', reject);
+    mockProvider.listen(0, '127.0.0.1', resolve);
+  });
+  const mockAddress = mockProvider.address();
+  if (!mockAddress || typeof mockAddress === 'string') throw new Error('Could not start mock provider server.');
+  const mockProviderBaseUrl = `http://127.0.0.1:${mockAddress.port}/v1`;
   fs.mkdirSync(path.join(tempDir, 'dist'), { recursive: true });
   fs.mkdirSync(dataDir, { recursive: true });
   fs.writeFileSync(path.join(tempDir, 'dist', 'index.html'), '<!doctype html><html></html>');
@@ -173,10 +228,13 @@ test('HTTP server enforces Core auth and durably accepts authenticated channel w
     processedInboundIds: []
   }));
 
-  serverProcess = launchServer(port);
+  serverProcess = launchServer(port, mockProviderBaseUrl);
 
   t.after(async () => {
     await stopServer();
+    await new Promise<void>((resolve, reject) => {
+      mockProvider.close((error) => error ? reject(error) : resolve());
+    });
     fs.rmSync(tempDir, { recursive: true, force: true });
   });
 
@@ -194,16 +252,20 @@ test('HTTP server enforces Core auth and durably accepts authenticated channel w
   assert.equal(providerConfigResponse.status, 200);
   const providerConfigData = await providerConfigResponse.json() as {
     config: {
-      mode: string;
+      autoRouting: boolean;
+      freeLlmApiEnabled: boolean;
       unlidBaseUrl: string;
       unlidModel: string;
     };
     hasFreeLlmApiKey: boolean;
+    hasNvidiaKey: boolean;
   };
-  assert.equal(providerConfigData.config.mode, 'unlid');
-  assert.equal(providerConfigData.config.unlidBaseUrl, 'https://api.unlid.ai/v1');
+  assert.equal(providerConfigData.config.autoRouting, true);
+  assert.equal(providerConfigData.config.freeLlmApiEnabled, true);
+  assert.equal(providerConfigData.config.unlidBaseUrl, mockProviderBaseUrl);
   assert.equal(providerConfigData.config.unlidModel, 'glm-5.3-flash-uncensored');
   assert.equal(providerConfigData.hasFreeLlmApiKey, true);
+  assert.equal(providerConfigData.hasNvidiaKey, false);
 
   const saveUnlidKey = await apiRequest('/api/ai/providers/key', {
     method: 'POST',
@@ -211,6 +273,80 @@ test('HTTP server enforces Core auth and durably accepts authenticated channel w
     body: JSON.stringify({ provider: 'unlid', apiKey: 'integration-unlid-key' })
   });
   assert.equal(saveUnlidKey.status, 200);
+  const saveFreeKey = await apiRequest('/api/ai/providers/key', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ provider: 'freellmapi', apiKey: 'integration-free-key' })
+  });
+  assert.equal(saveFreeKey.status, 200);
+  const conversationResponse = await apiRequest('/api/gemini/chat', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ message: 'Halo, apa kabar?' })
+  });
+  assert.equal(conversationResponse.status, 200);
+  assert.equal((await conversationResponse.json() as { provider: string }).provider, 'FreeLLMAPI Conversation');
+  assert.equal(providerCalls.length, 1);
+  assert.deepEqual(providerCalls.map((call) => call.provider), ['freellmapi']);
+
+  providerCalls.length = 0;
+  mockTaskMode = true;
+  mockFailNextFreeRequest = true;
+  const failedTaskResponse = await apiRequest('/api/gemini/chat', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ message: 'Periksa status server dan laporkan hasil.' })
+  });
+  assert.equal(failedTaskResponse.status, 500);
+  assert.equal(providerCalls.filter((call) => call.provider === 'freellmapi').length, 1);
+  assert.equal(providerCalls.filter((call) => call.provider === 'unlid').length, 0);
+
+  providerCalls.length = 0;
+  freeTaskRequestCount = 0;
+  const taskResponse = await apiRequest('/api/gemini/chat', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ message: 'Periksa status server dan laporkan hasil.' })
+  });
+  assert.equal(taskResponse.status, 200);
+  const taskResult = await taskResponse.json() as {
+    provider: string;
+    job: { subtasks: Array<{ status: string }> };
+  };
+  assert.match(taskResult.provider, /Unlid task leader/);
+  assert.equal(taskResult.job.subtasks.length, 1);
+  assert.equal(taskResult.job.subtasks[0].status, 'completed');
+  assert.equal(providerCalls.filter((call) => call.provider === 'unlid').length, 1);
+  assert.equal(providerCalls.filter((call) => call.provider === 'freellmapi').length, 3);
+
+  const disableFreeLlmApi = await apiRequest('/api/ai/providers', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ freeLlmApiEnabled: false })
+  });
+  assert.equal(disableFreeLlmApi.status, 200);
+  assert.equal((await disableFreeLlmApi.json() as { config: { freeLlmApiEnabled: boolean } }).config.freeLlmApiEnabled, false);
+  assert.equal((JSON.parse(fs.readFileSync(path.join(dataDir, 'provider_config.json'), 'utf8')) as {
+    freeLlmApiEnabled: boolean;
+  }).freeLlmApiEnabled, false);
+
+  providerCalls.length = 0;
+  const missingNvidiaKeyResponse = await apiRequest('/api/gemini/chat', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ message: 'Halo, apa kabar?' })
+  });
+  assert.equal(missingNvidiaKeyResponse.status, 500);
+  assert.match((await missingNvidiaKeyResponse.json() as { error: string }).error, /FreeLLMAPI sedang OFF.*API key NVIDIA Build belum diatur/);
+  assert.equal(providerCalls.length, 0, 'mode OFF must not call FreeLLMAPI or any external provider without an NVIDIA key');
+
+  const enableFreeLlmApi = await apiRequest('/api/ai/providers', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ freeLlmApiEnabled: true })
+  });
+  assert.equal(enableFreeLlmApi.status, 200);
+
   const savedUnlidKeyData = await saveUnlidKey.json() as { configured: boolean };
   assert.equal(savedUnlidKeyData.configured, true);
   const providerStatusResponse = await apiRequest('/api/ai/providers');
@@ -233,10 +369,12 @@ test('HTTP server enforces Core auth and durably accepts authenticated channel w
   const savedProviderConfigData = JSON.parse(savedProviderConfigText) as {
     config: {
       unlidModel: string;
+      freeLlmApiEnabled: boolean;
       topModels: Record<string, { freellmapi: string }>;
     };
   };
   assert.equal(savedProviderConfigData.config.unlidModel, 'integration-model');
+  assert.equal(savedProviderConfigData.config.freeLlmApiEnabled, true);
   assert.equal(savedProviderConfigData.config.topModels.coding.freellmapi, 'integration-subagent-model');
   const persistedProviderConfig = JSON.parse(fs.readFileSync(path.join(dataDir, 'provider_config.json'), 'utf8')) as {
     unlidModel: string;
@@ -474,6 +612,7 @@ test('HTTP server enforces Core auth and durably accepts authenticated channel w
 
   // Test per-provider and aggregate AI connection test endpoints
   // 1. Unlid was configured with a dummy key above, so it should report auth_failed with guidance
+  mockRejectProviderAuth = true;
   const unlidAuthFailTest = await apiRequest('/api/ai/providers/test/unlid');
   assert.equal(unlidAuthFailTest.status, 200);
   const unlidAuthFailJson = await unlidAuthFailTest.json();
@@ -511,19 +650,42 @@ test('HTTP server enforces Core auth and durably accepts authenticated channel w
   assert.ok(['missing_key', 'offline', 'auth_failed', 'online'].includes(freeLlmJson.status));
   assert.ok(freeLlmJson.guidance.length > 0);
 
-  // 5. Invalid provider parameter returns 400 with Indonesian error
+  // NVIDIA is configured independently and a missing key must not call the remote API.
+  const nvidiaTest = await apiRequest('/api/ai/providers/test/nvidia');
+  assert.equal(nvidiaTest.status, 200);
+  const nvidiaJson = await nvidiaTest.json();
+  assert.equal(nvidiaJson.provider, 'nvidia');
+  assert.equal(nvidiaJson.status, 'missing_key');
+  assert.equal(nvidiaJson.model, 'nvidia/nemotron-3.5-lightning-30b-a3b');
+
+  const saveNvidiaKey = await apiRequest('/api/ai/providers/key', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ provider: 'nvidia', apiKey: 'integration-nvidia-key' })
+  });
+  assert.equal(saveNvidiaKey.status, 200);
+  assert.equal((await saveNvidiaKey.json()).provider, 'nvidia');
+  const clearNvidiaKey = await apiRequest('/api/ai/providers/key', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ provider: 'nvidia', clear: true })
+  });
+  assert.equal(clearNvidiaKey.status, 200);
+
+  // Invalid provider parameter returns 400 with Indonesian error.
   const invalidProviderTest = await apiRequest('/api/ai/providers/test/unknown-provider');
   assert.equal(invalidProviderTest.status, 400);
   const invalidJson = await invalidProviderTest.json();
-  assert.ok(invalidJson.error.includes('unlid, gemini, atau freellmapi'));
+  assert.ok(invalidJson.error.includes('unlid, gemini, freellmapi, atau nvidia'));
 
-  // 6. Test all providers aggregate endpoint returns all three
+  // Test all providers aggregate endpoint returns all four.
   const allProvidersTest = await apiRequest('/api/ai/providers/test');
   assert.equal(allProvidersTest.status, 200);
   const allJson = await allProvidersTest.json();
-  assert.ok(allJson.unlid && allJson.gemini && allJson.freellmapi);
+  assert.ok(allJson.unlid && allJson.gemini && allJson.freellmapi && allJson.nvidia);
   assert.equal(allJson.unlid.status, 'missing_key');
   assert.equal(allJson.gemini.status, 'missing_key');
+  assert.equal(allJson.nvidia.status, 'missing_key');
 
   // 7. Verify no secret leak in test responses
   const serialized = JSON.stringify(allJson);
