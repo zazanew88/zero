@@ -1,3 +1,5 @@
+import { createProviderHttpError } from './providerKeyRotation';
+
 export const DEFAULT_NVIDIA_MODEL = 'nvidia/nemotron-3.5-lightning-30b-a3b';
 export const NVIDIA_CHAT_COMPLETIONS_URL = 'https://integrate.api.nvidia.com/v1/chat/completions';
 export const NVIDIA_REQUEST_TIMEOUT_MS = 30_000;
@@ -60,7 +62,11 @@ export async function generateNvidiaContent(
       : typeof body.detail === 'string'
         ? body.detail
         : response.statusText;
-    throw new Error(`NVIDIA HTTP ${response.status}: ${message}`);
+    throw createProviderHttpError(
+      `NVIDIA HTTP ${response.status}: ${message}`,
+      response.status,
+      response.headers.get('Retry-After')
+    );
   }
 
   const text = body.choices?.[0]?.message?.content?.trim();

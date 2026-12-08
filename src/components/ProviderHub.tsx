@@ -72,6 +72,18 @@ export function ProviderHub({ onConfigChanged, jobsCount = 0 }: ProviderHubProps
     freellmapi: false,
     nvidia: false
   });
+  const [keyCounts, setKeyCounts] = useState<{
+    unlid: number;
+    gemini: number;
+    freellmapi: number;
+    nvidia: number;
+  }>({ unlid: 0, gemini: 0, freellmapi: 0, nvidia: 0 });
+  const [deadKeySelection, setDeadKeySelection] = useState<{
+    unlid: number;
+    gemini: number;
+    freellmapi: number;
+    nvidia: number;
+  }>({ unlid: 0, gemini: 0, freellmapi: 0, nvidia: 0 });
 
   const [topModelCatalog, setTopModelCatalog] = useState<Record<string, any>>({});
   const [loadingConfig, setLoadingConfig] = useState(true);
@@ -149,6 +161,12 @@ export function ProviderHub({ onConfigChanged, jobsCount = 0 }: ProviderHubProps
     providerName: string;
   } | null>(null);
   const [deletingKey, setDeletingKey] = useState(false);
+  const [deadKeyModal, setDeadKeyModal] = useState<{
+    provider: 'unlid' | 'gemini' | 'freellmapi' | 'nvidia';
+    providerName: string;
+    index: number;
+  } | null>(null);
+  const [removingDeadKey, setRemovingDeadKey] = useState(false);
 
   // Interactive guide accordion open state
   const [showGuide, setShowGuide] = useState(false);
@@ -194,6 +212,12 @@ export function ProviderHub({ onConfigChanged, jobsCount = 0 }: ProviderHubProps
         gemini: Boolean(data.hasGeminiKey),
         freellmapi: Boolean(data.hasFreeLlmApiKey),
         nvidia: Boolean(data.hasNvidiaKey)
+      });
+      setKeyCounts({
+        unlid: Number(data.keyCounts?.unlid) || 0,
+        gemini: Number(data.keyCounts?.gemini) || 0,
+        freellmapi: Number(data.keyCounts?.freellmapi) || 0,
+        nvidia: Number(data.keyCounts?.nvidia) || 0
       });
     } catch (err) {
       console.error('Failed to load AI provider config:', err);
@@ -322,6 +346,12 @@ export function ProviderHub({ onConfigChanged, jobsCount = 0 }: ProviderHubProps
       // Clear input immediately for security
       setKeyInputs(prev => ({ ...prev, [provider]: '' }));
       setHasKeys(prev => ({ ...prev, [provider]: true }));
+      const keyCount = Number(data.keyCount) || 1;
+      setKeyCounts(prev => ({ ...prev, [provider]: keyCount }));
+      setDeadKeySelection(prev => ({
+        ...prev,
+        [provider]: Math.min(prev[provider], keyCount - 1)
+      }));
       setSaveKeySuccess(prev => ({ ...prev, [provider]: true }));
       setTimeout(() => setSaveKeySuccess(prev => ({ ...prev, [provider]: false })), 3000);
 
@@ -362,6 +392,7 @@ export function ProviderHub({ onConfigChanged, jobsCount = 0 }: ProviderHubProps
         throw new Error(data.error || `Gagal menghapus key ${provider}.`);
       }
       setHasKeys(prev => ({ ...prev, [provider]: false }));
+      setKeyCounts(prev => ({ ...prev, [provider]: 0 }));
       // Clear previous test results for that provider
       setTestResults(prev => ({
         ...prev,
@@ -386,6 +417,47 @@ export function ProviderHub({ onConfigChanged, jobsCount = 0 }: ProviderHubProps
       });
     } finally {
       setDeletingKey(false);
+    }
+  };
+
+  const confirmRemoveDeadKey = async () => {
+    if (!deadKeyModal) return;
+    const { provider, index } = deadKeyModal;
+    setRemovingDeadKey(true);
+    try {
+      const res = await fetch('/api/ai/providers/key/remove', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ provider, index })
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        throw new Error(data.error || `Gagal menghapus slot key ${index + 1} ${provider}.`);
+      }
+
+      const keyCount = Number(data.keyCount) || 0;
+      setKeyCounts(prev => ({ ...prev, [provider]: keyCount }));
+      setHasKeys(prev => ({ ...prev, [provider]: keyCount > 0 }));
+      setDeadKeySelection(prev => ({
+        ...prev,
+        [provider]: Math.max(0, Math.min(
+          prev[provider] > index ? prev[provider] - 1 : prev[provider],
+          keyCount - 1
+        ))
+      }));
+      setFeedback({
+        type: 'success',
+        message: `Slot key #${index + 1} ${deadKeyModal.providerName} dihapus permanen dari konfigurasi ZERO.`
+      });
+      setTimeout(() => setFeedback(null), 5000);
+      setDeadKeyModal(null);
+    } catch (err: any) {
+      setFeedback({
+        type: 'error',
+        message: err.message || 'Gagal menghapus API key.'
+      });
+    } finally {
+      setRemovingDeadKey(false);
     }
   };
 
@@ -543,6 +615,49 @@ export function ProviderHub({ onConfigChanged, jobsCount = 0 }: ProviderHubProps
           </span>
         );
     }
+  };
+
+  const renderDeadKeyRemoval = (
+    provider: 'unlid' | 'gemini' | 'freellmapi' | 'nvidia',
+    providerName: string
+  ) => {
+    if (keyCounts[provider] === 0) return null;
+    return (
+      <div className="mt-3 p-3 rounded-lg bg-rose-950/30 border border-rose-500/25 space-y-2">
+        <p className="text-[11px] text-zinc-300 leading-relaxed">
+          Hapus permanen satu key yang sudah mati dari pool tersimpan. Slot ditampilkan tanpa membuka atau menampilkan nilai rahasia.
+        </p>
+        <div className="flex flex-wrap items-center gap-2">
+          <label htmlFor={`${provider}-dead-key-slot`} className="text-xs text-zinc-400">Slot key:</label>
+          <select
+            id={`${provider}-dead-key-slot`}
+            value={deadKeySelection[provider]}
+            onChange={(event) => setDeadKeySelection(prev => ({
+              ...prev,
+              [provider]: Number(event.target.value)
+            }))}
+            className="bg-zinc-900 border border-rose-500/30 rounded-lg px-2.5 py-1.5 text-xs text-zinc-200 focus:outline-none focus:border-rose-400"
+          >
+            {Array.from({ length: keyCounts[provider] }, (_value, index) => (
+              <option key={index} value={index}>Key #{index + 1}</option>
+            ))}
+          </select>
+          <button
+            type="button"
+            disabled={removingDeadKey}
+            onClick={() => setDeadKeyModal({
+              provider,
+              providerName,
+              index: deadKeySelection[provider]
+            })}
+            className="px-3 py-1.5 rounded-lg text-xs font-medium bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 border border-rose-500/40 transition-colors flex items-center gap-1.5 disabled:opacity-40"
+          >
+            <Trash2 className="w-3.5 h-3.5" />
+            Hapus key mati
+          </button>
+        </div>
+      </div>
+    );
   };
 
   if (loadingConfig) {
@@ -958,24 +1073,16 @@ export function ProviderHub({ onConfigChanged, jobsCount = 0 }: ProviderHubProps
               <label htmlFor="unlid-key-input" className="text-xs text-zinc-400">
                 {hasKeys.unlid ? 'Ganti API key baru (opsional):' : 'Masukkan API key Unlid:'}
               </label>
-              <div className="relative">
-                <input
+              <div className="space-y-1">
+                <textarea
                   id="unlid-key-input"
-                  type={showKey.unlid ? 'text' : 'password'}
+                  rows={2}
                   autoComplete="new-password"
                   value={keyInputs.unlid}
                   onChange={(e) => setKeyInputs(prev => ({ ...prev, unlid: e.target.value }))}
-                  placeholder={hasKeys.unlid ? '••••••••••••••••••••••••' : 'Tempel API key Unlid Anda di sini'}
-                  className="w-full bg-zinc-900 border border-amber-500/30 rounded-xl pl-3.5 pr-10 py-2 text-xs font-mono text-amber-200 focus:outline-none focus:border-amber-400 focus:ring-1 focus:ring-amber-400"
+                  placeholder={hasKeys.unlid ? 'Masukkan satu atau banyak API key (pisahkan baris baru / koma)...' : 'Tempel satu atau banyak API key Unlid (pisahkan baris baru / koma)'}
+                  className="w-full bg-zinc-900 border border-amber-500/30 rounded-xl px-3.5 py-2 text-xs font-mono text-amber-200 focus:outline-none focus:border-amber-400 focus:ring-1 focus:ring-amber-400 resize-none"
                 />
-                <button
-                  type="button"
-                  onClick={() => setShowKey(prev => ({ ...prev, unlid: !prev.unlid }))}
-                  className="absolute right-3 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-white cursor-pointer"
-                  aria-label={showKey.unlid ? 'Sembunyikan key' : 'Tampilkan key sementara'}
-                >
-                  {showKey.unlid ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                </button>
               </div>
             </div>
 
@@ -1019,6 +1126,7 @@ export function ProviderHub({ onConfigChanged, jobsCount = 0 }: ProviderHubProps
                 </button>
               )}
             </div>
+            {renderDeadKeyRemoval('unlid', 'Unlid.ai')}
           </div>
         </div>
       </div>
@@ -1092,25 +1200,17 @@ export function ProviderHub({ onConfigChanged, jobsCount = 0 }: ProviderHubProps
             <label htmlFor="gemini-key-input" className="text-xs text-zinc-400">
               {hasKeys.gemini ? 'Ganti API key Gemini baru (opsional):' : 'Masukkan API key Google AI Studio:'}
             </label>
-            <div className="relative">
-              <input
-                id="gemini-key-input"
-                type={showKey.gemini ? 'text' : 'password'}
-                autoComplete="new-password"
-                value={keyInputs.gemini}
-                onChange={(e) => setKeyInputs(prev => ({ ...prev, gemini: e.target.value }))}
-                placeholder={hasKeys.gemini ? '••••••••••••••••••••••••' : 'AIzaSy... (tempel API key Gemini)'}
-                className="w-full bg-zinc-900 border border-amber-500/30 rounded-xl pl-3.5 pr-10 py-2 text-xs font-mono text-amber-200 focus:outline-none focus:border-amber-400 focus:ring-1 focus:ring-amber-400"
-              />
-              <button
-                type="button"
-                onClick={() => setShowKey(prev => ({ ...prev, gemini: !prev.gemini }))}
-                className="absolute right-3 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-white cursor-pointer"
-                aria-label={showKey.gemini ? 'Sembunyikan key' : 'Tampilkan key sementara'}
-              >
-                {showKey.gemini ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-              </button>
-            </div>
+          <div className="space-y-1">
+            <textarea
+              id="gemini-key-input"
+              rows={2}
+              autoComplete="new-password"
+              value={keyInputs.gemini}
+              onChange={(e) => setKeyInputs(prev => ({ ...prev, gemini: e.target.value }))}
+              placeholder={hasKeys.gemini ? 'Masukkan satu atau banyak API key (pisahkan baris baru / koma)...' : 'AIzaSy... (tempel satu atau banyak API key Gemini)'}
+              className="w-full bg-zinc-900 border border-amber-500/30 rounded-xl px-3.5 py-2 text-xs font-mono text-amber-200 focus:outline-none focus:border-amber-400 focus:ring-1 focus:ring-amber-400 resize-none"
+            />
+          </div>
           </div>
 
           <div className="p-3 rounded-lg bg-zinc-900/90 border border-amber-500/20 text-[11px] text-zinc-300 space-y-1">
@@ -1170,6 +1270,7 @@ export function ProviderHub({ onConfigChanged, jobsCount = 0 }: ProviderHubProps
               <ExternalLink className="w-3.5 h-3.5" />
             </a>
           </div>
+          {renderDeadKeyRemoval('gemini', 'Google Gemini')}
         </div>
       </div>
 
@@ -1220,24 +1321,16 @@ export function ProviderHub({ onConfigChanged, jobsCount = 0 }: ProviderHubProps
               Status: {hasKeys.nvidia ? <strong className="text-emerald-400">Tersimpan</strong> : <span className="text-amber-400">Belum diatur</span>}
             </span>
           </div>
-          <div className="relative">
-            <input
+          <div className="space-y-1">
+            <textarea
               id="nvidia-key-input"
-              type={showKey.nvidia ? 'text' : 'password'}
+              rows={2}
               autoComplete="new-password"
               value={keyInputs.nvidia}
               onChange={(e) => setKeyInputs(prev => ({ ...prev, nvidia: e.target.value }))}
-              placeholder={hasKeys.nvidia ? 'Key tersimpan; tempel key baru untuk mengganti' : 'Tempel API key NVIDIA Build yang baru'}
-              className="w-full bg-zinc-900 border border-emerald-500/30 rounded-xl pl-3.5 pr-10 py-2 text-xs font-mono text-emerald-200 focus:outline-none focus:border-emerald-400 focus:ring-1 focus:ring-emerald-400"
+              placeholder={hasKeys.nvidia ? 'Masukkan satu atau banyak API key (pisahkan baris baru / koma)...' : 'Tempel satu atau banyak API key NVIDIA Build'}
+              className="w-full bg-zinc-900 border border-emerald-500/30 rounded-xl px-3.5 py-2 text-xs font-mono text-emerald-200 focus:outline-none focus:border-emerald-400 focus:ring-1 focus:ring-emerald-400 resize-none"
             />
-            <button
-              type="button"
-              onClick={() => setShowKey(prev => ({ ...prev, nvidia: !prev.nvidia }))}
-              className="absolute right-3 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-white cursor-pointer"
-              aria-label={showKey.nvidia ? 'Sembunyikan key' : 'Tampilkan key sementara'}
-            >
-              {showKey.nvidia ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-            </button>
           </div>
           <p className="text-[11px] text-zinc-400 leading-relaxed">
             Key disimpan terenkripsi di ZERO. Model ini baru ditambahkan untuk tes koneksi; percakapan dan worker ZERO tetap memakai routing yang sudah dikonfigurasi.
@@ -1271,6 +1364,7 @@ export function ProviderHub({ onConfigChanged, jobsCount = 0 }: ProviderHubProps
               Buka halaman model NVIDIA <ExternalLink className="w-3.5 h-3.5" />
             </a>
           </div>
+          {renderDeadKeyRemoval('nvidia', 'NVIDIA Build')}
         </div>
       </div>
 
@@ -1468,24 +1562,16 @@ export function ProviderHub({ onConfigChanged, jobsCount = 0 }: ProviderHubProps
               <label htmlFor="freellm-key-input" className="text-xs text-zinc-400">
                 {hasKeys.freellmapi ? 'Ganti Unified API Key baru (opsional):' : 'Tempel Unified API Key FreeLLMAPI:'}
               </label>
-              <div className="relative">
-                <input
+              <div className="space-y-1">
+                <textarea
                   id="freellm-key-input"
-                  type={showKey.freellmapi ? 'text' : 'password'}
+                  rows={2}
                   autoComplete="new-password"
                   value={keyInputs.freellmapi}
                   onChange={(e) => setKeyInputs(prev => ({ ...prev, freellmapi: e.target.value }))}
-                  placeholder={hasKeys.freellmapi ? '••••••••••••••••••••••••' : 'freellmapi-... (Unified Key)'}
-                  className="w-full bg-zinc-900 border border-amber-500/30 rounded-xl pl-3.5 pr-10 py-2 text-xs font-mono text-amber-200 focus:outline-none focus:border-amber-400 focus:ring-1 focus:ring-amber-400"
+                  placeholder={hasKeys.freellmapi ? 'Masukkan satu atau banyak API key (pisahkan baris baru / koma)...' : 'freellmapi-... (tempel satu atau banyak Unified Key)'}
+                  className="w-full bg-zinc-900 border border-amber-500/30 rounded-xl px-3.5 py-2 text-xs font-mono text-amber-200 focus:outline-none focus:border-amber-400 focus:ring-1 focus:ring-amber-400 resize-none"
                 />
-                <button
-                  type="button"
-                  onClick={() => setShowKey(prev => ({ ...prev, freellmapi: !prev.freellmapi }))}
-                  className="absolute right-3 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-white cursor-pointer"
-                  aria-label={showKey.freellmapi ? 'Sembunyikan key' : 'Tampilkan key sementara'}
-                >
-                  {showKey.freellmapi ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                </button>
               </div>
             </div>
 
@@ -1525,6 +1611,7 @@ export function ProviderHub({ onConfigChanged, jobsCount = 0 }: ProviderHubProps
                 </button>
               )}
             </div>
+            {renderDeadKeyRemoval('freellmapi', 'FreeLLMAPI')}
           </div>
         </div>
 
@@ -1626,6 +1713,57 @@ export function ProviderHub({ onConfigChanged, jobsCount = 0 }: ProviderHubProps
                   <>
                     <Trash2 className="w-3.5 h-3.5" />
                     <span>Ya, Hapus Key</span>
+                  </>
+                )}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {deadKeyModal && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="dead-key-modal-title"
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-zinc-950/80 backdrop-blur-sm"
+        >
+          <div className="w-full max-w-md p-6 rounded-2xl bg-zinc-900 border border-rose-500/40 shadow-2xl space-y-4">
+            <div className="flex items-center gap-3 text-rose-400">
+              <div className="p-2 rounded-xl bg-rose-500/15 border border-rose-500/40">
+                <AlertTriangle className="w-6 h-6" />
+              </div>
+              <h4 id="dead-key-modal-title" className="text-base font-bold text-white">
+                Hapus Key #{deadKeyModal.index + 1} {deadKeyModal.providerName}?
+              </h4>
+            </div>
+            <p className="text-xs text-zinc-300 leading-relaxed">
+              Key ini akan dihapus permanen dari konfigurasi terenkripsi ZERO. Key lain dalam pool tetap tersimpan. Tindakan ini tidak dapat dibatalkan.
+            </p>
+            <div className="flex items-center justify-end gap-3 pt-2">
+              <button
+                type="button"
+                disabled={removingDeadKey}
+                onClick={() => setDeadKeyModal(null)}
+                className="px-4 py-2 rounded-xl text-xs font-medium bg-zinc-800 text-zinc-300 hover:bg-zinc-700 transition-colors disabled:opacity-50"
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                disabled={removingDeadKey}
+                onClick={confirmRemoveDeadKey}
+                className="px-4 py-2 rounded-xl text-xs font-semibold bg-rose-600 hover:bg-rose-500 text-white transition-colors flex items-center gap-1.5 disabled:opacity-50"
+              >
+                {removingDeadKey ? (
+                  <>
+                    <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                    <span>Menghapus...</span>
+                  </>
+                ) : (
+                  <>
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>Ya, Hapus Key Ini</span>
                   </>
                 )}
               </button>

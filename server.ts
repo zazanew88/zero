@@ -8,6 +8,15 @@ import { promisify } from 'util';
 import { readProtectedFile, writeProtectedFile } from './server/secureStorage';
 import { DEFAULT_GEMINI_MODEL, generateGeminiContent } from './server/geminiApi';
 import { DEFAULT_NVIDIA_MODEL, generateNvidiaContent, NVIDIA_CHAT_COMPLETIONS_URL } from './server/nvidiaApi';
+import {
+  createProviderHttpError,
+  executeWithKeyRotation as rotateProviderKey,
+  resetProviderKeyRotation
+} from './server/providerKeyRotation';
+import {
+  isGeminiBuiltInToolCompatibilityError,
+  isOpenAiToolCompatibilityError
+} from './server/providerErrors';
 import { GoogleGenAI, FunctionDeclaration, Type } from '@google/genai';
 import {
   createStoreManager,
@@ -279,12 +288,54 @@ const geminiApiKeyPath = path.join(__dirname, '.zero_data', 'gemini_api_key.bin'
 const nvidiaApiKeyPath = path.join(__dirname, '.zero_data', 'nvidia_api_key.bin');
 const coreApiTokenPath = path.join(__dirname, '.zero_data', 'core_api_token');
 const taskCategories: TaskCategory[] = ['coding', 'reasoning', 'system_ops', 'creative', 'general'];
-const providerKeys: Record<ProviderKeyId, string> = {
-  unlid: process.env.UNLID_API_KEY || '',
-  gemini: process.env.GEMINI_API_KEY || '',
-  freellmapi: process.env.FREELLMAPI_API_KEY || '',
-  nvidia: process.env.NVIDIA_API_KEY || ''
+const providerKeyPools: Record<ProviderKeyId, string[]> = {
+  unlid: [],
+  gemini: [],
+  freellmapi: [],
+  nvidia: []
 };
+const providerKeys: Record<ProviderKeyId, string> = {
+  unlid: '',
+  gemini: '',
+  freellmapi: '',
+  nvidia: ''
+};
+
+function parseKeyInput(input: string): string[] {
+  if (!input) return [];
+  try {
+    const parsed = JSON.parse(input);
+    if (Array.isArray(parsed)) {
+      return parsed.map((k) => String(k).trim()).filter((k) => k.length > 0 && k.length <= 512);
+    }
+  } catch {}
+  return input
+    .split(/[\r\n,]+/)
+    .map((k) => k.trim())
+    .filter((k) => k.length > 0 && k.length <= 512);
+}
+
+function getProviderKeys(provider: ProviderKeyId): string[] {
+  return providerKeyPools[provider] || [];
+}
+
+function syncProviderKeysString() {
+  for (const p of ['unlid', 'gemini', 'freellmapi', 'nvidia'] as ProviderKeyId[]) {
+    providerKeys[p] = providerKeyPools[p][0] || '';
+  }
+}
+
+async function executeWithKeyRotation<T>(
+  provider: ProviderKeyId,
+  operation: (apiKey: string) => Promise<T>
+): Promise<T> {
+  const keys = getProviderKeys(provider);
+  if (provider === 'nvidia' && keys.length === 0) {
+    throw new Error('NVIDIA API key belum dikonfigurasi. Simpan key NVIDIA atau aktifkan kembali FreeLLMAPI.');
+  }
+  return rotateProviderKey(provider, keys, operation);
+}
+
 let coreApiToken: string | null = null;
 
 function loadOrCreateCoreApiToken(): string {
@@ -324,41 +375,36 @@ function removeEnvVarFromFile(key: string) {
 }
 
 function loadProviderConfig() {
-  const protectedApiKey = readProtectedFile(providerApiKeyPath);
-  if (protectedApiKey !== null) {
-    providerKeys.freellmapi = protectedApiKey;
-    if (process.env.FREELLMAPI_API_KEY) removeEnvVarFromFile('FREELLMAPI_API_KEY');
-    delete process.env.FREELLMAPI_API_KEY;
-  } else if (providerKeys.freellmapi) {
-    writeProtectedFile(providerApiKeyPath, providerKeys.freellmapi);
-    providerKeys.freellmapi = readProtectedFile(providerApiKeyPath) || '';
-    removeEnvVarFromFile('FREELLMAPI_API_KEY');
-    delete process.env.FREELLMAPI_API_KEY;
+  const keyPaths: Record<ProviderKeyId, string> = {
+    unlid: unlidApiKeyPath,
+    gemini: geminiApiKeyPath,
+    freellmapi: providerApiKeyPath,
+    nvidia: nvidiaApiKeyPath
+  };
+  const envVars: Record<ProviderKeyId, string> = {
+    unlid: 'UNLID_API_KEY',
+    gemini: 'GEMINI_API_KEY',
+    freellmapi: 'FREELLMAPI_API_KEY',
+    nvidia: 'NVIDIA_API_KEY'
+  };
+
+  for (const provider of ['unlid', 'gemini', 'freellmapi', 'nvidia'] as ProviderKeyId[]) {
+    const protectedVal = readProtectedFile(keyPaths[provider]);
+    const envVal = process.env[envVars[provider]] || '';
+    let keys: string[] = [];
+    if (protectedVal !== null && protectedVal !== '') {
+      keys = parseKeyInput(protectedVal);
+    } else if (envVal) {
+      keys = parseKeyInput(envVal);
+      writeProtectedFile(keyPaths[provider], JSON.stringify(keys));
+    }
+    providerKeyPools[provider] = keys;
+    if (envVal) {
+      removeEnvVarFromFile(envVars[provider]);
+      delete process.env[envVars[provider]];
+    }
   }
-  const protectedUnlidKey = readProtectedFile(unlidApiKeyPath);
-  if (protectedUnlidKey !== null) providerKeys.unlid = protectedUnlidKey;
-  else if (providerKeys.unlid) {
-    writeProtectedFile(unlidApiKeyPath, providerKeys.unlid);
-    providerKeys.unlid = readProtectedFile(unlidApiKeyPath) || '';
-    removeEnvVarFromFile('UNLID_API_KEY');
-    delete process.env.UNLID_API_KEY;
-  }
-  const protectedGeminiKey = readProtectedFile(geminiApiKeyPath);
-  if (protectedGeminiKey !== null) providerKeys.gemini = protectedGeminiKey;
-  else if (providerKeys.gemini) {
-    writeProtectedFile(geminiApiKeyPath, providerKeys.gemini);
-    providerKeys.gemini = readProtectedFile(geminiApiKeyPath) || '';
-    removeEnvVarFromFile('GEMINI_API_KEY');
-    delete process.env.GEMINI_API_KEY;
-  }
-  const protectedNvidiaKey = readProtectedFile(nvidiaApiKeyPath);
-  if (protectedNvidiaKey !== null) providerKeys.nvidia = protectedNvidiaKey;
-  else if (providerKeys.nvidia) {
-    writeProtectedFile(nvidiaApiKeyPath, providerKeys.nvidia);
-    providerKeys.nvidia = readProtectedFile(nvidiaApiKeyPath) || '';
-    removeEnvVarFromFile('NVIDIA_API_KEY');
-    delete process.env.NVIDIA_API_KEY;
-  }
+  syncProviderKeysString();
   if (!fs.existsSync(providerConfigPath)) return;
   const parsed = JSON.parse(fs.readFileSync(providerConfigPath, 'utf8'));
   if (typeof parsed.autoRouting === 'boolean') providerConfig.autoRouting = parsed.autoRouting;
@@ -567,8 +613,7 @@ async function startServer() {
 
   let geminiClientKey = '';
   let geminiClient: GoogleGenAI | null = null;
-  const getGeminiClient = (): GoogleGenAI => {
-    const apiKey = providerKeys.gemini;
+  const getGeminiClient = (apiKey: string): GoogleGenAI => {
     if (!apiKey) throw new Error('Gemini API key belum dikonfigurasi.');
     if (!geminiClient || geminiClientKey !== apiKey) {
       geminiClient = new GoogleGenAI({
@@ -639,12 +684,13 @@ async function startServer() {
   }
 
   async function computeEmbedding(text: string): Promise<number[] | undefined> {
-    if (!providerKeys.gemini) return undefined;
+    if (getProviderKeys('gemini').length === 0) return undefined;
     try {
-      const result = await getGeminiClient().models.embedContent({
-        model: 'gemini-embedding-2',
-        contents: text.slice(0, 4000)
-      });
+      const result = await executeWithKeyRotation('gemini', (apiKey) =>
+        getGeminiClient(apiKey).models.embedContent({
+          model: 'gemini-embedding-2',
+          contents: text.slice(0, 4000)
+        }));
       const values = result.embeddings?.[0]?.values;
       return Array.isArray(values) && values.length > 0 ? values : undefined;
     } catch {
@@ -1309,27 +1355,30 @@ async function startServer() {
       const { tools, toolConfig } = buildToolsConfig(allowBuiltIn);
       let response: any;
       try {
-        response = await getGeminiClient().models.generateContent({
-          model: geminiModel,
-          contents,
-          config: {
-            systemInstruction: systemPrompt,
-            ...(tools ? { tools } : {}),
-            ...(toolConfig ? { toolConfig } : {})
-          }
-        });
-      } catch (err: any) {
-        if (allowBuiltIn && turn === 1 && (useGoogleSearch || useUrlContext)) {
-          allowBuiltIn = false;
-          const fallbackCfg = buildToolsConfig(false);
-          response = await getGeminiClient().models.generateContent({
+        response = await executeWithKeyRotation('gemini', (apiKey) =>
+          getGeminiClient(apiKey).models.generateContent({
             model: geminiModel,
             contents,
             config: {
               systemInstruction: systemPrompt,
-              ...(fallbackCfg.tools ? { tools: fallbackCfg.tools } : {})
+              ...(tools ? { tools } : {}),
+              ...(toolConfig ? { toolConfig } : {})
             }
-          });
+          }));
+      } catch (err: any) {
+        if (allowBuiltIn && turn === 1 && (useGoogleSearch || useUrlContext) &&
+            isGeminiBuiltInToolCompatibilityError(err)) {
+          allowBuiltIn = false;
+          const fallbackCfg = buildToolsConfig(false);
+          response = await executeWithKeyRotation('gemini', (apiKey) =>
+            getGeminiClient(apiKey).models.generateContent({
+              model: geminiModel,
+              contents,
+              config: {
+                systemInstruction: systemPrompt,
+                ...(fallbackCfg.tools ? { tools: fallbackCfg.tools } : {})
+              }
+            }));
         } else {
           throw err;
         }
@@ -1396,11 +1445,12 @@ async function startServer() {
     }
 
     // Final synthesis turn without tools if maxSteps reached
-    const finalResp = await getGeminiClient().models.generateContent({
-      model: geminiModel,
-      contents,
-      config: { systemInstruction: systemPrompt }
-    });
+    const finalResp = await executeWithKeyRotation('gemini', (apiKey) =>
+      getGeminiClient(apiKey).models.generateContent({
+        model: geminiModel,
+        contents,
+        config: { systemInstruction: systemPrompt }
+      }));
     const groundingUrls = Array.from(groundingUrlsMap.entries()).map(([uri, title]) => ({ uri, title }));
     return {
       text: finalResp?.text || 'Autonomous multi-step execution completed.',
@@ -1428,126 +1478,130 @@ async function startServer() {
       : provider === 'nvidia'
         ? NVIDIA_CHAT_COMPLETIONS_URL.replace(/\/chat\/completions$/, '')
         : normalizeFreeLlmBaseUrl(providerConfig.freellmApiUrl);
-    const apiKey = providerKeys[provider];
-    if (provider === 'nvidia' && !apiKey) {
-      throw new Error('NVIDIA API key belum dikonfigurasi. Simpan key NVIDIA atau aktifkan kembali FreeLLMAPI.');
-    }
     const url = `${baseUrl}/chat/completions`;
-    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-    if (apiKey) headers['Authorization'] = `Bearer ${apiKey}`;
 
-    const activeTools = getActiveToolSpecs().map((s) => s.openAiSchema);
-    const userContent: any = imagePart
-      ? [
-          { type: 'text', text: userMessage },
-          { type: 'image_url', image_url: { url: `data:${imagePart.mimeType};base64,${imagePart.data}` } }
-        ]
-      : userMessage;
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
 
-    const messages: any[] = [
-      { role: 'system', content: systemPrompt },
-      { role: 'user', content: userContent }
-    ];
+      const activeTools = getActiveToolSpecs().map((s) => s.openAiSchema);
+      const userContent: any = imagePart
+        ? [
+            { type: 'text', text: userMessage },
+            { type: 'image_url', image_url: { url: `data:${imagePart.mimeType};base64,${imagePart.data}` } }
+          ]
+        : userMessage;
 
-    const steps: AgentStepTrace[] = [];
-    let currentModel = provider === 'nvidia'
-      ? DEFAULT_NVIDIA_MODEL
-      : model || (provider === 'unlid'
-        ? providerConfig.unlidModel
-        : providerConfig.topModels.general.freellmapi);
-    let includeTools = enableTools && activeTools.length > 0 && !imagePart;
+      const messages: any[] = [
+        { role: 'system', content: systemPrompt },
+        { role: 'user', content: userContent }
+      ];
 
-    for (let turn = 1; turn <= 6; turn++) {
-      const payload: any = {
-        model: currentModel,
-        messages,
-        temperature: 0.6,
-        max_tokens: maxTokens
-      };
-      if (provider === 'nvidia') {
-        payload.chat_template_kwargs = { enable_thinking: false };
-      }
-      if (includeTools && activeTools.length > 0) {
-        payload.tools = activeTools;
-      }
+      const steps: AgentStepTrace[] = [];
+      let currentModel = provider === 'nvidia'
+        ? DEFAULT_NVIDIA_MODEL
+        : model || (provider === 'unlid'
+          ? providerConfig.unlidModel
+          : providerConfig.topModels.general.freellmapi);
+      let includeTools = enableTools && activeTools.length > 0 && !imagePart;
 
-      let res = await fetch(url, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify(payload),
-        signal: AbortSignal.timeout(25000)
-      });
-
-      if (provider === 'freellmapi' && allowFreeModelFallback && !res.ok &&
-          (res.status === 400 || res.status === 404) && currentModel !== 'auto') {
-        currentModel = 'auto';
-        payload.model = 'auto';
-        res = await fetch(url, {
-          method: 'POST',
-          headers,
-          body: JSON.stringify(payload),
-          signal: AbortSignal.timeout(25000)
-        });
-      }
-
-      if (!res.ok && includeTools && (res.status === 400 || res.status === 422)) {
-        includeTools = false;
-        delete payload.tools;
-        res = await fetch(url, {
-          method: 'POST',
-          headers,
-          body: JSON.stringify(payload),
-          signal: AbortSignal.timeout(25000)
-        });
-      }
-
-      if (!res.ok) {
-        const err = await res.text();
-        const providerName = provider === 'unlid' ? 'Unlid.ai' : provider === 'nvidia' ? 'NVIDIA NIM' : 'FreeLLMAPI';
-        throw new Error(`${providerName} HTTP ${res.status}: ${err}`);
-      }
-
-      const data = await res.json();
-      const assistantMessage = data.choices?.[0]?.message;
-      const toolCalls = assistantMessage?.tool_calls;
-
-      if (Array.isArray(toolCalls) && toolCalls.length > 0) {
-        messages.push(assistantMessage);
-        for (const tc of toolCalls) {
-          const toolName = tc.function?.name || 'unknown';
-          let parsedArgs: Record<string, any> = {};
-          try {
-            parsedArgs = tc.function?.arguments ? JSON.parse(tc.function.arguments) : {};
-          } catch {
-            parsedArgs = {};
+      const requestCompletion = async (payload: Record<string, unknown>): Promise<Response> =>
+        executeWithKeyRotation(provider, async (requestApiKey) => {
+          const requestHeaders = { ...headers };
+          if (requestApiKey) requestHeaders['Authorization'] = 'Bearer ' + requestApiKey;
+          const response = await fetch(url, {
+            method: 'POST',
+            headers: requestHeaders,
+            body: JSON.stringify(payload),
+            signal: AbortSignal.timeout(25000)
+          });
+          if (!response.ok) {
+            const errorBody = await response.text();
+            const providerName = provider === 'unlid' ? 'Unlid.ai' : provider === 'nvidia' ? 'NVIDIA NIM' : 'FreeLLMAPI';
+            throw createProviderHttpError(
+              `${providerName} HTTP ${response.status}: ${errorBody}`,
+              response.status,
+              response.headers.get('Retry-After')
+            );
           }
-          const toolRes = await executeToolCall(toolName, parsedArgs, sourceChannel);
-          steps.push({
-            step: steps.length + 1,
-            type: 'tool_call',
-            toolName,
-            argsSummary: JSON.stringify(parsedArgs).slice(0, 140),
-            outputSummary: toolRes.output.slice(0, 180),
-            status: toolRes.status,
-            durationMs: toolRes.durationMs
-          });
-          messages.push({
-            role: 'tool',
-            tool_call_id: tc.id,
-            content: toolRes.output
-          });
-        }
-        continue;
-      }
+          return response;
+        });
 
+      for (let turn = 1; turn <= 6; turn++) {
+        const payload: any = {
+          model: currentModel,
+          messages,
+          temperature: 0.6,
+          max_tokens: maxTokens
+        };
+        if (provider === 'nvidia') {
+          payload.chat_template_kwargs = { enable_thinking: false };
+        }
+        if (includeTools && activeTools.length > 0) {
+          payload.tools = activeTools;
+        }
+
+        let res: Response;
+        try {
+          res = await requestCompletion(payload);
+        } catch (error) {
+          const status = Number((error as { status?: number } | null)?.status || 0);
+          if (provider === 'freellmapi' && allowFreeModelFallback &&
+              (status === 400 || status === 404) && currentModel !== 'auto') {
+            currentModel = 'auto';
+            payload.model = 'auto';
+            res = await requestCompletion(payload);
+          } else if (includeTools && isOpenAiToolCompatibilityError(error)) {
+            includeTools = false;
+            delete payload.tools;
+            res = await requestCompletion(payload);
+          } else {
+            throw error;
+          }
+        }
+
+        const data = await res.json();
+        const assistantMessage = data.choices?.[0]?.message;
+        const toolCalls = assistantMessage?.tool_calls;
+
+        if (Array.isArray(toolCalls) && toolCalls.length > 0) {
+          messages.push(assistantMessage);
+          for (const tc of toolCalls) {
+            const toolName = tc.function?.name || 'unknown';
+            let parsedArgs: Record<string, any> = {};
+            try {
+              parsedArgs = tc.function?.arguments ? JSON.parse(tc.function.arguments) : {};
+            } catch {
+              parsedArgs = {};
+            }
+            const toolRes = await executeToolCall(toolName, parsedArgs, sourceChannel);
+            steps.push({
+              step: steps.length + 1,
+              type: 'tool_call',
+              toolName,
+              argsSummary: JSON.stringify(parsedArgs).slice(0, 140),
+              outputSummary: toolRes.output.slice(0, 180),
+              status: toolRes.status,
+              durationMs: toolRes.durationMs
+            });
+            messages.push({
+              role: 'tool',
+              tool_call_id: tc.id,
+              content: toolRes.output
+            });
+          }
+          continue;
+        }
+
+        return {
+          text: assistantMessage?.content || `No response generated from ${provider === 'nvidia' ? 'NVIDIA NIM' : provider === 'unlid' ? 'Unlid.ai' : 'FreeLLMAPI'}.`,
+          steps,
+          modelUsed: currentModel
+        };
+      }
       return {
-        text: assistantMessage?.content || `No response generated from ${provider === 'nvidia' ? 'NVIDIA NIM' : provider === 'unlid' ? 'Unlid.ai' : 'FreeLLMAPI'}.`,
+        text: 'Max execution turns reached without final assistant reply.',
         steps,
         modelUsed: currentModel
       };
-    }
-
-    throw new Error(`${provider === 'nvidia' ? 'NVIDIA NIM' : provider === 'unlid' ? 'Unlid.ai' : 'FreeLLMAPI'} tool-call limit exceeded.`);
   }
 
   function buildAgentInstruction(
@@ -1881,10 +1935,16 @@ async function startServer() {
     res.json({
       config: getSanitizedProviderConfig(),
       topModelCatalog: TOP_MODEL_CATALOG,
-      hasUnlidKey: Boolean(providerKeys.unlid),
-      hasGeminiKey: Boolean(providerKeys.gemini),
-      hasFreeLlmApiKey: Boolean(providerKeys.freellmapi && providerKeys.freellmapi !== 'freellmapi-your-unified-key'),
-      hasNvidiaKey: Boolean(providerKeys.nvidia)
+      hasUnlidKey: providerKeyPools.unlid.length > 0,
+      hasGeminiKey: providerKeyPools.gemini.length > 0,
+      hasFreeLlmApiKey: providerKeyPools.freellmapi.length > 0 && providerKeyPools.freellmapi[0] !== 'freellmapi-your-unified-key',
+      hasNvidiaKey: providerKeyPools.nvidia.length > 0,
+      keyCounts: {
+        unlid: providerKeyPools.unlid.length,
+        gemini: providerKeyPools.gemini.length,
+        freellmapi: providerKeyPools.freellmapi.length,
+        nvidia: providerKeyPools.nvidia.length
+      }
     });
   });
 
@@ -1892,13 +1952,14 @@ async function startServer() {
     const clear = req.body?.clear === true;
     const provider: ProviderKeyId = req.body?.provider === 'unlid' ||
       req.body?.provider === 'gemini' ||
-    req.body?.provider === 'freellmapi' ||
-    req.body?.provider === 'nvidia'
-      ? req.body.provider
-      : 'freellmapi';
-    const apiKey = typeof req.body?.apiKey === 'string' ? req.body.apiKey.trim() : '';
-    if (!clear && (!apiKey || apiKey.length > 512 || /[\r\n]/.test(apiKey))) {
-      return res.status(400).json({ success: false, error: 'API key harus berisi 1–512 karakter tanpa baris baru.' });
+      req.body?.provider === 'freellmapi' ||
+      req.body?.provider === 'nvidia'
+        ? req.body.provider
+        : 'freellmapi';
+    const rawInput = typeof req.body?.apiKey === 'string' ? req.body.apiKey.trim() : '';
+    const parsedKeys = parseKeyInput(rawInput);
+    if (!clear && parsedKeys.length === 0) {
+      return res.status(400).json({ success: false, error: 'API key harus berisi minimal 1 valid key (maksimal 512 karakter).' });
     }
 
     const keyPaths: Record<ProviderKeyId, string> = {
@@ -1913,13 +1974,14 @@ async function startServer() {
       freellmapi: 'FREELLMAPI_API_KEY',
       nvidia: 'NVIDIA_API_KEY'
     };
-    const previousApiKey = providerKeys[provider];
+    const previousKeys = [...providerKeyPools[provider]];
+    const storageVal = clear ? '' : JSON.stringify(parsedKeys);
     try {
-      writeProtectedFile(keyPaths[provider], clear ? '' : apiKey);
+      writeProtectedFile(keyPaths[provider], storageVal);
       removeEnvVarFromFile(envKeys[provider]);
     } catch (error) {
       try {
-        writeProtectedFile(keyPaths[provider], previousApiKey);
+        writeProtectedFile(keyPaths[provider], previousKeys.length > 0 ? JSON.stringify(previousKeys) : '');
       } catch (rollbackError) {
         console.error(`Failed to restore the previous protected ${provider} API key:`, rollbackError);
       }
@@ -1929,13 +1991,63 @@ async function startServer() {
       });
     }
 
-    providerKeys[provider] = clear ? '' : apiKey;
+    const updatedKeys = clear ? [] : parsedKeys;
+    if (JSON.stringify(previousKeys) !== JSON.stringify(updatedKeys)) {
+      resetProviderKeyRotation(provider);
+    }
+    providerKeyPools[provider] = updatedKeys;
+    syncProviderKeysString();
     delete process.env[envKeys[provider]];
     return res.json({
       success: true,
       provider,
-      configured: Boolean(providerKeys[provider]),
+      configured: providerKeyPools[provider].length > 0,
+      keyCount: providerKeyPools[provider].length,
       configPath: keyPaths[provider]
+    });
+  });
+
+  app.post('/api/ai/providers/key/remove', (req, res) => {
+    const provider = req.body?.provider;
+    const index = req.body?.index;
+    if (provider !== 'unlid' && provider !== 'gemini' && provider !== 'freellmapi' && provider !== 'nvidia') {
+      return res.status(400).json({ success: false, error: 'Provider API key tidak valid.' });
+    }
+    if (!Number.isInteger(index) || index < 0 || index >= providerKeyPools[provider].length) {
+      return res.status(400).json({ success: false, error: 'Nomor slot API key tidak valid.' });
+    }
+
+    const keyPaths: Record<ProviderKeyId, string> = {
+      unlid: unlidApiKeyPath,
+      gemini: geminiApiKeyPath,
+      freellmapi: providerApiKeyPath,
+      nvidia: nvidiaApiKeyPath
+    };
+    const previousKeys = [...providerKeyPools[provider]];
+    const updatedKeys = previousKeys.filter((_key, keyIndex) => keyIndex !== index);
+    try {
+      writeProtectedFile(keyPaths[provider], updatedKeys.length > 0 ? JSON.stringify(updatedKeys) : '');
+    } catch (error) {
+      try {
+        writeProtectedFile(keyPaths[provider], previousKeys.length > 0 ? JSON.stringify(previousKeys) : '');
+      } catch (rollbackError) {
+        console.error(`Failed to restore the previous protected ${provider} API key pool:`, rollbackError);
+      }
+      return res.status(500).json({
+        success: false,
+        error: error instanceof Error ? error.message : 'Gagal memperbarui daftar API key terenkripsi.'
+      });
+    }
+
+    resetProviderKeyRotation(provider);
+    providerKeyPools[provider] = updatedKeys;
+    syncProviderKeysString();
+    return res.json({
+      success: true,
+      provider,
+      configured: updatedKeys.length > 0,
+      keyCount: updatedKeys.length,
+      removedIndex: index
     });
   });
 
@@ -2078,7 +2190,7 @@ async function startServer() {
 
   async function testGeminiConnection(): Promise<ProviderTestResult> {
     const testedAt = new Date().toISOString();
-    if (!providerKeys.gemini) {
+    if (getProviderKeys('gemini').length === 0) {
       return {
         provider: 'gemini',
         status: 'missing_key',
@@ -2089,11 +2201,8 @@ async function startServer() {
     }
 
     try {
-      const sample = await generateGeminiContent(
-        providerKeys.gemini,
-        DEFAULT_GEMINI_MODEL,
-        'Reply with: Gemini connected.'
-      );
+      const sample = await executeWithKeyRotation('gemini', (apiKey) =>
+        generateGeminiContent(apiKey, DEFAULT_GEMINI_MODEL, 'Reply with: Gemini connected.'));
       return {
         provider: 'gemini',
         status: 'online',
@@ -2151,7 +2260,7 @@ async function startServer() {
 
   async function testNvidiaConnection(): Promise<ProviderTestResult> {
     const testedAt = new Date().toISOString();
-    if (!providerKeys.nvidia) {
+    if (getProviderKeys('nvidia').length === 0) {
       return {
         provider: 'nvidia',
         status: 'missing_key',
@@ -2164,7 +2273,8 @@ async function startServer() {
     }
 
     try {
-      const sample = await generateNvidiaContent(providerKeys.nvidia, 'Reply with: NVIDIA connected.');
+      const sample = await executeWithKeyRotation('nvidia', (apiKey) =>
+        generateNvidiaContent(apiKey, 'Reply with: NVIDIA connected.'));
       return {
         provider: 'nvidia',
         status: 'online',

@@ -130,7 +130,9 @@ Alur utama adalah `runOrchestratedJob` di `server.ts:1571-1798`:
 - `server.ts` memuat key provider dari environment lalu protected file; saat key dipasang lewat UI, file DPAPI menjadi sumber utama dan environment terkait dibersihkan. Jalur muat berada di sekitar `server.ts:282-359`.
 - Fungsi simpan/baca protected file: `server/secureStorage.ts:1-77`. Pada Windows, implementasi memakai DPAPI LocalMachine; penanda file adalah `dpapi-machine-v1`. Mode `plain-v1` tersedia untuk platform selain Windows dan bukan enkripsi.
 - Path file key: `server.ts:270-280`. Key NVIDIA, Gemini, Unlid, dan FreeLLMAPI dipisah ke file masing-masing.
-- `/api/ai/providers` hanya mengembalikan flag seperti `hasNvidiaKey`; jangan pernah menambahkan nilai key ke sanitized config atau response UI.
+- **Multi-Key Pool & Automatic Failover:** Key dari Unlid, Gemini, FreeLLMAPI, dan NVIDIA disimpan sebagai array JSON dalam protected file; UI menerima pemisah baris baru atau koma. Helper bersama ada di `server/providerKeyRotation.ts` dan dipakai untuk request chat/worker OpenAI-compatible (FreeLLMAPI/NVIDIA), request Gemini termasuk embedding dan tes koneksi, serta tes koneksi NVIDIA. Request baru memakai round-robin lintas key sehat; kegagalan autentikasi/kuota mencoba key berikutnya. HTTP 401 atau pesan eksplisit key invalid/revoked/disabled/blocked/expired memberi cooldown 24 jam; 403 lain hanya failover pada request itu. Error 429/kuota memberi cooldown per-key dengan `Retry-After` (detik atau HTTP-date, maksimum 15 menit) atau exponential backoff 5 detik–5 menit dengan jitter. Counter kegagalan bertahan setelah cooldown berakhir dan reset saat key sukses; mengganti pool key mereset state provider.
+- **Isolasi retry:** Untuk provider OpenAI-compatible, rotasi membungkus satu HTTP request model, bukan tool loop; tool hanya dijalankan setelah respons model berhasil diterima. Fallback Gemini tanpa built-in tools hanya berjalan untuk error kompatibilitas built-in tool yang terdeteksi secara spesifik.
+- `/api/ai/providers` hanya mengembalikan flag seperti `hasNvidiaKey` dan `keyCounts`; jangan pernah menambahkan nilai key ke sanitized config atau response UI.
 - Jangan menaruh API key nyata di tes, screenshot, commit, Markdown, `.env` yang dilacak, atau log.
 
 ## 7. Peta file untuk upgrade
@@ -139,6 +141,10 @@ Alur utama adalah `runOrchestratedJob` di `server.ts:1571-1798`:
 |---|---|
 | `server/nvidiaApi.ts` | Endpoint/model/payload/timeout NVIDIA atau tes adapter berubah |
 | `server/geminiApi.ts` | Endpoint/model/payload/timeout helper Google `generateContent` berubah |
+| `server/providerKeyRotation.ts` | Kebijakan failover dan klasifikasi error API key berubah |
+| `server/providerErrors.ts` | Klasifikasi fallback kompatibilitas tool provider berubah |
+| `tests/providerKeyRotation.test.ts` | Verifikasi round-robin, failover, cooldown, Retry-After, dan backoff berubah |
+| `tests/providerErrors.test.ts` | Klasifikasi fallback tool Gemini/OpenAI-compatible berubah |
 | `server/secureStorage.ts` | Mekanisme proteksi key atau format file rahasia berubah |
 | `server.ts` | Provider config, pemanggil OpenAI-compatible, client Gemini, test status, HTTP routes, routing, orchestration, workers, audit, atau multimodal behavior berubah |
 | `src/components/ProviderHub.tsx` | Kartu provider, key forms, endpoint controls, model controls, test results, mode switch, atau copy/instructions berubah |

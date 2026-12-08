@@ -121,17 +121,32 @@ test('HTTP server enforces Core auth and durably accepts authenticated channel w
   let mockTaskMode = false;
   let mockRejectProviderAuth = false;
   let mockFailNextFreeRequest = false;
+  let mockReturnToolCall = false;
+  let rejectFreeKeyForRotation: string | null = null;
+  let rejectFreeKeyStatus = 401;
   let freeTaskRequestCount = 0;
-  const providerCalls: Array<{ provider: 'unlid' | 'freellmapi'; model: string }> = [];
+  const providerCalls: Array<{ provider: 'unlid' | 'freellmapi'; model: string; apiKey: string }> = [];
   const mockProvider = createServer((request, response) => {
     let requestBody = '';
     request.setEncoding('utf8');
     request.on('data', (chunk) => { requestBody += chunk; });
     request.on('end', () => {
-      const payload = JSON.parse(requestBody) as { model?: string };
-      const isUnlid = request.headers.authorization?.includes('integration-unlid-key') ?? false;
+      const payload = JSON.parse(requestBody) as { model?: string; messages?: Array<{ role?: string }> };
+      const apiKey = request.headers.authorization?.replace(/^Bearer\s+/i, '') ?? '';
+      const isUnlid = apiKey.includes('integration-unlid-key');
       const provider = isUnlid ? 'unlid' : 'freellmapi';
-      providerCalls.push({ provider, model: payload.model || '' });
+      providerCalls.push({ provider, model: payload.model || '', apiKey });
+      if (!isUnlid && apiKey === rejectFreeKeyForRotation) {
+        rejectFreeKeyForRotation = null;
+        response.writeHead(rejectFreeKeyStatus, { 'Content-Type': 'application/json' });
+        response.end(JSON.stringify({
+          error: {
+            message: rejectFreeKeyStatus === 429 ? 'quota exceeded' :
+              rejectFreeKeyStatus === 403 ? 'model access denied' : 'invalid API key'
+          }
+        }));
+        return;
+      }
       if (!isUnlid && mockFailNextFreeRequest) {
         mockFailNextFreeRequest = false;
         response.writeHead(503, { 'Content-Type': 'application/json' });
@@ -141,6 +156,23 @@ test('HTTP server enforces Core auth and durably accepts authenticated channel w
       if (mockRejectProviderAuth) {
         response.writeHead(401, { 'Content-Type': 'application/json' });
         response.end(JSON.stringify({ error: { message: 'invalid integration test key' } }));
+        return;
+      }
+      if (!isUnlid && mockReturnToolCall && !payload.messages?.some((message) => message.role === 'tool')) {
+        response.writeHead(200, { 'Content-Type': 'application/json' });
+        response.end(JSON.stringify({
+          choices: [{
+            message: {
+              role: 'assistant',
+              content: null,
+              tool_calls: [{
+                id: 'integration-tool-call',
+                type: 'function',
+                function: { name: 'list_workspace_files', arguments: '{}' }
+              }]
+            }
+          }]
+        }));
         return;
       }
       let content: string;
@@ -259,6 +291,7 @@ test('HTTP server enforces Core auth and durably accepts authenticated channel w
     };
     hasFreeLlmApiKey: boolean;
     hasNvidiaKey: boolean;
+    keyCounts: { freellmapi: number };
   };
   assert.equal(providerConfigData.config.autoRouting, true);
   assert.equal(providerConfigData.config.freeLlmApiEnabled, true);
@@ -288,6 +321,147 @@ test('HTTP server enforces Core auth and durably accepts authenticated channel w
   assert.equal((await conversationResponse.json() as { provider: string }).provider, 'FreeLLMAPI Conversation');
   assert.equal(providerCalls.length, 1);
   assert.deepEqual(providerCalls.map((call) => call.provider), ['freellmapi']);
+
+  const saveFreeKeyPool = await apiRequest('/api/ai/providers/key', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ provider: 'freellmapi', apiKey: 'integration-free-bad-key\nintegration-free-key' })
+  });
+  assert.equal(saveFreeKeyPool.status, 200);
+  assert.equal((await saveFreeKeyPool.json() as { keyCount: number }).keyCount, 2);
+  const providerPoolResponse = await apiRequest('/api/ai/providers');
+  const providerPoolText = await providerPoolResponse.text();
+  assert.equal(providerPoolResponse.status, 200);
+  assert.doesNotMatch(providerPoolText, /integration-free-(?:bad-)?key/);
+  assert.equal((JSON.parse(providerPoolText) as { keyCounts: { freellmapi: number } }).keyCounts.freellmapi, 2);
+
+  providerCalls.length = 0;
+  rejectFreeKeyForRotation = 'integration-free-bad-key';
+  const rotatedConversationResponse = await apiRequest('/api/gemini/chat', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ message: 'Halo, apa kabar?' })
+  });
+  assert.equal(rotatedConversationResponse.status, 200);
+  assert.deepEqual(providerCalls.map((call) => call.apiKey), ['integration-free-bad-key', 'integration-free-key']);
+  assert.doesNotMatch(await rotatedConversationResponse.text(), /integration-free-(?:bad-)?key/);
+
+  const saveRemovableKeyPool = await apiRequest('/api/ai/providers/key', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      provider: 'freellmapi',
+      apiKey: 'integration-free-keep-first\nintegration-free-remove-this\nintegration-free-keep-last'
+    })
+  });
+  assert.equal(saveRemovableKeyPool.status, 200);
+  const invalidKeyRemoval = await apiRequest('/api/ai/providers/key/remove', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ provider: 'invalid-provider', index: 0 })
+  });
+  assert.equal(invalidKeyRemoval.status, 400);
+  const invalidKeySlotRemoval = await apiRequest('/api/ai/providers/key/remove', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ provider: 'freellmapi', index: 3 })
+  });
+  assert.equal(invalidKeySlotRemoval.status, 400);
+
+  const removeMiddleKey = await apiRequest('/api/ai/providers/key/remove', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ provider: 'freellmapi', index: 1 })
+  });
+  const removeMiddleKeyText = await removeMiddleKey.text();
+  assert.equal(removeMiddleKey.status, 200);
+  assert.deepEqual(JSON.parse(removeMiddleKeyText), {
+    success: true,
+    provider: 'freellmapi',
+    configured: true,
+    keyCount: 2,
+    removedIndex: 1
+  });
+  assert.doesNotMatch(removeMiddleKeyText, /integration-free-/);
+  const encryptedProviderKeyPool = fs.readFileSync(path.join(dataDir, 'provider_api_key.bin'), 'utf8');
+  assert.doesNotMatch(encryptedProviderKeyPool, /integration-free-(?:keep-first|remove-this|keep-last)/);
+
+  providerCalls.length = 0;
+  rejectFreeKeyForRotation = 'integration-free-keep-first';
+  const conversationAfterKeyRemoval = await apiRequest('/api/gemini/chat', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ message: 'Halo, apa kabar?' })
+  });
+  assert.equal(conversationAfterKeyRemoval.status, 200);
+  assert.deepEqual(providerCalls.map((call) => call.apiKey), [
+    'integration-free-keep-first',
+    'integration-free-keep-last'
+  ]);
+
+  for (let remainingSlots = 1; remainingSlots >= 0; remainingSlots--) {
+    const removeLastKey = await apiRequest('/api/ai/providers/key/remove', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ provider: 'freellmapi', index: 0 })
+    });
+    assert.equal(removeLastKey.status, 200);
+    const removedPool = await removeLastKey.json() as { configured: boolean; keyCount: number };
+    assert.equal(removedPool.keyCount, remainingSlots);
+    assert.equal(removedPool.configured, remainingSlots > 0);
+  }
+  const emptyRemovedPool = await apiRequest('/api/ai/providers');
+  const emptyRemovedPoolConfig = await emptyRemovedPool.json() as {
+    hasFreeLlmApiKey: boolean;
+    keyCounts: { freellmapi: number };
+  };
+  assert.equal(emptyRemovedPoolConfig.hasFreeLlmApiKey, false);
+  assert.equal(emptyRemovedPoolConfig.keyCounts.freellmapi, 0);
+
+  const saveRateLimitKeyPool = await apiRequest('/api/ai/providers/key', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ provider: 'freellmapi', apiKey: 'integration-free-rate-key\nintegration-free-key' })
+  });
+  assert.equal(saveRateLimitKeyPool.status, 200);
+
+  providerCalls.length = 0;
+  rejectFreeKeyStatus = 429;
+  rejectFreeKeyForRotation = 'integration-free-rate-key';
+  const rateLimitedConversationResponse = await apiRequest('/api/gemini/chat', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ message: 'Halo, apa kabar?' })
+  });
+  assert.equal(rateLimitedConversationResponse.status, 200);
+  assert.deepEqual(providerCalls.map((call) => call.apiKey), ['integration-free-rate-key', 'integration-free-key']);
+
+  const saveToolKeyPool = await apiRequest('/api/ai/providers/key', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ provider: 'freellmapi', apiKey: 'integration-free-tool-key\nintegration-free-tool-alt' })
+  });
+  assert.equal(saveToolKeyPool.status, 200);
+  providerCalls.length = 0;
+  mockReturnToolCall = true;
+  rejectFreeKeyStatus = 429;
+  rejectFreeKeyForRotation = 'integration-free-tool-alt';
+  const toolRetryResponse = await apiRequest('/api/gemini/chat', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ message: 'Daftarkan file workspace yang tersedia.' })
+  });
+  mockReturnToolCall = false;
+  assert.equal(toolRetryResponse.status, 200);
+  const toolRetryResult = await toolRetryResponse.json() as {
+    job: { steps: Array<{ type: string }> };
+  };
+  assert.deepEqual(providerCalls.map((call) => call.apiKey), [
+    'integration-free-tool-key',
+    'integration-free-tool-alt',
+    'integration-free-tool-key'
+  ]);
+  assert.equal(toolRetryResult.job.steps.filter((step) => step.type === 'tool_call').length, 1);
 
   providerCalls.length = 0;
   mockTaskMode = true;

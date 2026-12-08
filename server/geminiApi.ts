@@ -1,3 +1,5 @@
+import { createProviderHttpError } from './providerKeyRotation';
+
 export const DEFAULT_GEMINI_MODEL = 'gemini-flash-latest';
 export const GEMINI_REQUEST_TIMEOUT_MS = 20_000;
 
@@ -46,7 +48,11 @@ export async function generateGeminiContent(
 
   if (!response.ok) {
     const message = typeof body.error?.message === 'string' ? body.error.message : response.statusText;
-    throw new Error(`Google Gemini HTTP ${response.status}: ${message}`);
+    throw createProviderHttpError(
+      `Google Gemini HTTP ${response.status}: ${message}`,
+      response.status,
+      response.headers.get('Retry-After')
+    );
   }
 
   const text = body.candidates?.[0]?.content?.parts
