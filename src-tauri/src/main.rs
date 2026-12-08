@@ -462,13 +462,15 @@ fn start_hermes_log_watcher() {
 
 #[tauri::command]
 fn toggle_overlay_mode(window: tauri::WebviewWindow, overlay_only: bool) -> Result<(), String> {
-    if overlay_only {
-        let _ = window.set_ignore_cursor_events(true);
-        let _ = window.set_always_on_top(true);
-    } else {
-        let _ = window.set_ignore_cursor_events(false);
-    }
-    let _ = window.emit("zero://toggle-overlay", json!({ "overlay_only": overlay_only }));
+    window
+        .set_ignore_cursor_events(overlay_only)
+        .map_err(|err| err.to_string())?;
+    window
+        .set_always_on_top(overlay_only)
+        .map_err(|err| err.to_string())?;
+    window
+        .emit("zero://toggle-overlay", json!({ "overlay_only": overlay_only }))
+        .map_err(|err| err.to_string())?;
     Ok(())
 }
 

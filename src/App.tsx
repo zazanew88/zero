@@ -318,27 +318,26 @@ export default function App() {
   // Desktop Overlay & Avatar Summon Functions
   const toggleDesktopOverlay = async (mode?: boolean) => {
     const nextMode = typeof mode === 'boolean' ? mode : !isOverlayOnly;
-    setIsOverlayOnly(nextMode);
-
-    if (nextMode) {
-      setAvatarCommand({ type: 'summon', seq: Date.now() });
-    }
 
     if (typeof window !== 'undefined' && (window as any).__TAURI_INTERNALS__) {
       try {
         const { invoke } = await import('@tauri-apps/api/core');
         await invoke('toggle_overlay_mode', { overlayOnly: nextMode });
       } catch (err) {
-        console.warn('Tauri toggle_overlay_mode call skipped:', err);
+        console.error('Failed to toggle ZERO overlay mode:', err);
+        return;
       }
     }
+
+    setIsOverlayOnly(nextMode);
+    if (nextMode) setAvatarCommand({ type: 'summon', seq: Date.now() });
   };
 
   const applyVoiceCommand = (action: VoiceCommandAction) => {
     if (action === 'overlay_only') {
-      setIsOverlayOnly(true);
+      void toggleDesktopOverlay(true);
     } else if (action === 'dashboard') {
-      setIsOverlayOnly(false);
+      void toggleDesktopOverlay(false);
     } else {
       setAvatarCommand({ type: action, seq: Date.now() });
     }
@@ -1804,7 +1803,7 @@ export default function App() {
                 </button>
               </div>
 
-              <div className="flex-1 p-5 bg-slate-950 font-mono text-xs text-emerald-400 overflow-y-auto whitespace-pre-wrap leading-relaxed">
+              <div className="flex-1 p-5 bg-slate-950 font-mono text-xs text-emerald-400 overflow-y-auto whitespace-pre-wrap leading-relaxed select-text">
                 {terminalOutput}
                 {terminalLoading && <span className="animate-pulse">Executing command...</span>}
               </div>

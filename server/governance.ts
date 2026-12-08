@@ -247,7 +247,7 @@ export function loadGovernanceDoc(id: GovernanceDocId): GovernanceDoc {
       updatedAt = stat.mtime.toISOString();
       byteSize = stat.size;
     } catch (err: any) {
-      console.warn(`[Governance] Gagal membaca ${filePath}:`, err.message);
+      throw new Error(`[Governance] Gagal membaca ${filePath}: ${err.message}`);
     }
   } else {
     try {
@@ -256,7 +256,7 @@ export function loadGovernanceDoc(id: GovernanceDocId): GovernanceDoc {
       updatedAt = stat.mtime.toISOString();
       byteSize = stat.size;
     } catch (err: any) {
-      console.warn(`[Governance] Gagal membuat file default ${filePath}:`, err.message);
+      throw new Error(`[Governance] Gagal membuat file default ${filePath}: ${err.message}`);
     }
   }
 
